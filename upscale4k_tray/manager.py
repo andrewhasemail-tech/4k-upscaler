@@ -40,6 +40,7 @@ class Item:
     error: str | None = None
     retries: int = 0
     added: float = field(default_factory=time.time)
+    state_since: float = field(default_factory=time.time)  # for time-left estimates
     # Settings captured when the clip was queued, so changing settings later
     # doesn't change clips already in flight.
     engine: str = "seedvr2"
@@ -151,6 +152,43 @@ class Manager:
                 self.items.pop(k)
                 self.processed.add(k)
         self._changed()
+
+    def update_output_options(self, **kw) -> None:
+        """Change footage type / resolution / format for clips added from now on."""
+        for k, v in kw.items():
+            setattr(self.settings, k, v)
+        self.settings.save()
+        self._changed()
+
+    def add_files(self, paths: list[Path]) -> int:
+        """Copy videos (or videos inside folders) into Upscale In, in the background."""
+        in_dir = Path(self.settings.in_dir)
+        files: list[Path] = []
+        for p in paths:
+            if p.is_dir():
+                files += [f for f in sorted(p.iterdir()) if f.suffix.lower() in VIDEO_EXTS]
+            elif p.suffix.lower() in VIDEO_EXTS:
+                files.append(p)
+        files = [f for f in files if f.parent.resolve() != in_dir.resolve()]
+
+        def copy_all() -> None:
+            for f in files:
+                tmp = in_dir / f".{f.name}.copying"   # dot-files are ignored by scan()
+                try:
+                    shutil.copy2(f, tmp)
+                    dest = in_dir / f.name
+                    n = 2
+                    while dest.exists():
+                        dest = in_dir / f"{f.stem} ({n}){f.suffix}"
+                        n += 1
+                    tmp.replace(dest)
+                except OSError as exc:
+                    tmp.unlink(missing_ok=True)
+                    self.notify("Couldn't add a clip", f"{f.name}: {exc}"[:200])
+
+        if files:
+            threading.Thread(target=copy_all, daemon=True).start()
+        return len(files)
 
     def set_paused(self, paused: bool) -> None:
         self.paused = paused
@@ -328,6 +366,8 @@ class Manager:
         with self.lock:
             it = self.items.get(key)
             if it:
+                if "state" in kw and kw["state"] != it.state:
+                    it.state_since = time.time()
                 for k, v in kw.items():
                     setattr(it, k, v)
         return it

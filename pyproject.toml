@@ -15,7 +15,7 @@ dependencies = []
 [project.optional-dependencies]
 engine = ["torch>=2.1", "spandrel>=0.4", "opencv-python-headless>=4.8", "numpy>=1.24"]
 worker = ["upscale4k[engine]", "fastapi>=0.110", "uvicorn>=0.29"]
-tray = ["requests>=2.31", "pystray>=0.19", "pillow>=10"]
+tray = ["requests>=2.31", "pystray>=0.19", "pillow>=10.1", "customtkinter>=5.2", "tkinterdnd2>=0.4"]
 dev = ["upscale4k[engine]", "pytest>=8", "httpx>=0.27", "fastapi>=0.110", "uvicorn>=0.29", "requests>=2.31", "pillow>=10"]
 
 [project.scripts]

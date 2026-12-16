@@ -14,6 +14,8 @@ copy or decompile any part of Topaz Video AI.
 | Anime / cartoon | Real-ESRGAN `realesr-animevideov3` (BSD-3) + temporal stabiliser | Fast and clean on line art. |
 | Live action, fast / offline | Real-ESRGAN x4plus + GFPGAN v1.4 face restoration + flow-guided temporal stabiliser | Runs on any GPU, or slowly on a CPU, with the `upscale4k` command line tool. |
 
+![Upscale4K main window](docs/screenshots/main-dark.png)
+
 ## How it works
 
 ```
@@ -27,7 +29,10 @@ Laptop (Windows)                          Rented GPU (Linux)
 └────────────────────────────┘
 ```
 
-* **Tray app** (`upscale4k_tray`): watches *Upscale In*, waits until a file has
+* **Tray app** (`upscale4k_tray`): a modern window (follows Windows light or
+  dark mode) with a drag-and-drop area, one-click choices for footage type,
+  resolution and format, and a card per clip with progress and time left.
+  It also watches *Upscale In*, waits until a file has
   finished copying, uploads it, shows each clip's progress, downloads the
   result into *Upscale Out* (resuming if the connection drops), moves the
   original to *Upscale In\Done*, and shows a Windows notification. The queue

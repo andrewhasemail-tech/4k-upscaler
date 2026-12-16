@@ -146,3 +146,23 @@ def test_idle_shutdown_calls_provider(tmp_path, monkeypatch, worker):
     m.tick()
     assert calls == ["stop"] and m.gpu_state == "stopped"
     assert any(t == "GPU stopped" for t, _ in notes)
+
+
+def test_add_files_copies_videos_into_upscale_in(tmp_path, monkeypatch):
+    m, _ = make_manager(tmp_path, monkeypatch, "")
+    src = tmp_path / "camera"
+    src.mkdir()
+    make_clip(src / "one.mp4")
+    make_clip(src / "two.mov")
+    (src / "readme.txt").write_text("x")
+    loose = make_clip(tmp_path / "loose.mkv")
+    assert m.add_files([src, loose, tmp_path / "nope.txt"]) == 3
+    in_dir = Path(m.settings.in_dir)
+    for _ in range(50):
+        names = sorted(p.name for p in in_dir.iterdir())
+        if names == ["loose.mkv", "one.mp4", "two.mov"]:
+            break
+        time.sleep(0.1)
+    assert names == ["loose.mkv", "one.mp4", "two.mov"]
+    # Partially copied files are hidden from the scanner until complete.
+    assert not list(in_dir.glob(".*.copying"))
