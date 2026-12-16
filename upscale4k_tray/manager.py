@@ -100,13 +100,15 @@ class Manager:
             pass
 
     def _save(self) -> None:
+        # Upload, download and the main loop all save; hold the lock for the
+        # whole write so two threads never share the temp file.
         with self.lock:
             data = {"items": [asdict(i) for i in self.items.values()],
                     "processed": sorted(self.processed)}
-        p = self._state_path()
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-        tmp.replace(p)
+            p = self._state_path()
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+            tmp.replace(p)
 
     def _changed(self) -> None:
         self._save()
