@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "upscale4k"
+version = "0.1.0"
+description = "Upscale any video to 4K with open-source AI models"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+# The tray app needs none of the ML stack, so it lives in extras.
+dependencies = []
+
+[project.optional-dependencies]
+engine = ["torch>=2.1", "spandrel>=0.4", "opencv-python-headless>=4.8", "numpy>=1.24"]
+worker = ["upscale4k[engine]", "fastapi>=0.110", "uvicorn>=0.29"]
+tray = ["requests>=2.31", "pystray>=0.19", "pillow>=10"]
+dev = ["upscale4k[engine]", "pytest>=8", "httpx>=0.27", "fastapi>=0.110", "uvicorn>=0.29", "requests>=2.31", "pillow>=10"]
+
+[project.scripts]
+upscale4k = "upscale4k.cli:main"
+upscale4k-worker = "upscale4k_worker.__main__:main"
+
+[tool.setuptools]
+packages = ["upscale4k", "upscale4k_worker", "upscale4k_tray"]
