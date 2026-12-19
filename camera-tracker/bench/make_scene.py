@@ -31,6 +31,7 @@ ap.add_argument("--res", default="1280x720")
 ap.add_argument("--samples", type=int, default=12)
 ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--scene", default="yard", choices=["yard", "room"])
+ap.add_argument("--no-render", action="store_true", help="only build and save scene.blend")
 a = ap.parse_args(argv)
 random.seed(a.seed)
 os.makedirs(os.path.join(a.out, "frames"), exist_ok=True)
@@ -233,4 +234,6 @@ with open(os.path.join(a.out, "truth.json"), "w") as fh:
                "resolution": [W, H], "fps": 24, "person": a.person, "scene": a.scene,
                "frames": truth}, fh, indent=1)
 
-bpy.ops.render.render(animation=True)
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(a.out, "scene.blend"))
+if not a.no_render:
+    bpy.ops.render.render(animation=True)

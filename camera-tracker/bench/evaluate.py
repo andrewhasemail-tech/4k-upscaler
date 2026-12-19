@@ -51,6 +51,29 @@ def rot_err_deg(Ra, Rb):
     return math.degrees(math.acos(max(-1.0, min(1.0, c))))
 
 
+def pixel_error(tp, tr, ep, er, lens_t, lens_e, sensor, W, H, depth, out_w=3840):
+    """On-screen error at out_w pixels wide: points the true camera sees at `depth` m,
+    re-projected through the estimated camera. Returns per-frame mean error."""
+    s = out_w / W
+    w, h = W * s, H * s
+    ft, fe = lens_t / sensor * w, lens_e / sensor * w
+    us, vs = np.meshgrid(np.linspace(0.1, 0.9, 8) * w, np.linspace(0.1, 0.9, 5) * h)
+    us, vs = us.ravel(), vs.ravel()
+    rays = np.stack([(us - w / 2) / ft, -(vs - h / 2) / ft, -np.ones_like(us)], 1)
+    rays /= -rays[:, 2:3]
+    errs = []
+    for i in range(len(tp)):
+        X = tp[i] + depth * (rays @ tr[i].T)
+        Xc = (X - ep[i]) @ er[i]
+        z = -Xc[:, 2]
+        ue = w / 2 + fe * Xc[:, 0] / z
+        ve = h / 2 - fe * Xc[:, 1] / z
+        e = np.hypot(ue - us, ve - vs)
+        e[z <= 0] = np.nan
+        errs.append(np.nanmean(e))
+    return np.array(errs)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("truth")
@@ -79,11 +102,20 @@ def main():
     ep_s = (c * (R @ ep.T)).T + t
     shape_err = np.linalg.norm(ep_s - tp_a, axis=1)
     # rotation relative to frame 1 (independent of how the world is placed)
+    er_s = np.einsum("ij,njk->nik", R, er)
     rel_e = np.einsum("ji,njk->nik", er[0], er)
     rel_t = np.einsum("ji,njk->nik", tr_a[0], tr_a)
     rot_err_s = np.array([rot_err_deg(rel_e[i], rel_t[i]) for i in range(len(common))])
 
     lens_true = T["lens_mm"]
+    W, H = T["resolution"]
+    lens_e0 = E["camera"]["lens_mm"]
+    px = {}
+    for d in (5, 20):
+        px[f"px4k_delivered_{d}m"] = pixel_error(tp_a, tr_a, ep, er, lens_true, lens_e0, 36, W, H, d)
+        px[f"px4k_fitted_{d}m"] = pixel_error(tp_a, tr_a, ep_s, er_s, lens_true, lens_e0, 36, W, H, d)
+        # jitter: frame-to-frame change of the error (what reads as wobble on screen)
+        px[f"px4k_wobble_{d}m"] = np.abs(np.diff(px[f"px4k_fitted_{d}m"]))
     lens_est = E["camera"]["lens_mm"]
     res = {
         "move": T["move"], "scene": T.get("scene"), "person": T["person"],
@@ -100,6 +132,8 @@ def main():
         "shape_pos_rmse_pct_of_path": round(100 * float(np.sqrt((shape_err ** 2).mean())) / max(path_len, 1e-9), 2),
         "relative_rot_rmse_deg": round(float(np.sqrt((rot_err_s ** 2).mean())), 3),
         "up_tilt_error_deg": round(float(np.degrees(np.arccos(np.clip((er[0] @ [0, 1, 0]) @ (tr_a[0] @ [0, 1, 0]), -1, 1)))), 3),
+        **{k + "_mean": round(float(np.nanmean(v)), 2) for k, v in px.items()},
+        **{k + "_max": round(float(np.nanmax(v)), 2) for k, v in px.items()},
         "track_verdict": E["summary"]["verdict"],
         "track_reproj_px": E["summary"]["mean_reprojection_error_px"],
     }
