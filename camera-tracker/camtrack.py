@@ -157,7 +157,7 @@ def set_camera_focal(db_path: Path, f: float, w: int, h: int) -> None:
 def run_sfm(work: Path, frames_dir: Path, mask_dir: Path | None, camera_model: str,
             overlap: int, max_features: int, threads: int, mapper: str,
             reuse: bool = False, focal_px: float | None = None, fix_focal: bool = False,
-            image_size: tuple[int, int] | None = None):
+            image_size: tuple[int, int] | None = None, prior_px: float | None = None):
     db = work / "database.db"
     done_flag = work / "matches.done"
     if reuse and not done_flag.exists():
@@ -189,8 +189,15 @@ def run_sfm(work: Path, frames_dir: Path, mask_dir: Path | None, camera_model: s
 
     if focal_px is not None:
         set_camera_focal(db, focal_px, *image_size)
+    elif prior_px is not None:
+        # the global solver needs a starting lens; it still refines it freely
+        set_camera_focal(db, prior_px, *image_size)
     n_images = len(list(frames_dir.glob("*.png")))
-    order = ["incremental", "global"] if mapper == "auto" else [mapper]
+    if mapper == "auto":
+        # incremental is the most accurate but slows down sharply on long clips
+        order = ["incremental", "global"] if n_images <= 100 else ["global", "incremental"]
+    else:
+        order = [mapper]
     tried = []
     for m in order:
         log(f"solving camera and scene ({m} solver"
@@ -253,6 +260,7 @@ def _map(m, db, frames_dir, out, threads, fix_focal):
     opts.ba_refine_principal_point = False
     opts.ba_refine_extra_params = True
     opts.mapper.init_min_tri_angle = 4.0
+    opts.max_runtime_seconds = 1200
     opts.ba_global_frames_ratio = 1.3   # fewer full re-optimisations: faster on video
     opts.ba_global_points_ratio = 1.3
     return pycolmap.incremental_mapping(db, frames_dir, out, opts)
@@ -549,8 +557,15 @@ def main() -> None:
                                 mask_dir if mask_method not in ("none",) else None,
                                 args.camera_model, args.overlap, args.max_features,
                                 args.threads, args.mapper, args.reuse_matches,
-                                focal_fixed, focal_fixed is not None, (solve_w, solve_h))
+                                focal_fixed, focal_fixed is not None, (solve_w, solve_h),
+                                f_start)
     if rec is None or rec.num_reg_images() < 3:
+        log("no 3D solve: the camera does not travel enough for parallax; "
+            "solving it as a fixed-position camera (pan, tilt, zoom)")
+        if fixed_position_track(args, out, video, info, frames_dir, names,
+                                mask_dir if mask_method not in ("none",) else None,
+                                solve_w, solve_h, t0):
+            return
         write_failure(out, video, n_frames)
         sys.exit("the camera could not be solved; see report.md")
 
@@ -803,6 +818,105 @@ def main() -> None:
     log(f"done in {summary['runtime_s']} s: {verdict}. Results in {out}")
 
 
+def fixed_position_track(args, out, video, info, frames_dir, names, mask_dir,
+                         solve_w, solve_h, t0) -> bool:
+    """Track a camera that turns and zooms but does not travel (see ptz.py)."""
+    from scipy.spatial.transform import Rotation, Slerp
+    from ptz import solve_ptz, rotation_spread_deg
+    if args.lens:
+        f0, lens_source = args.lens / args.sensor_width * solve_w, f"given ({args.lens} mm)"
+    else:
+        f0, lens_source = fallback_focal(args, frames_dir, names, solve_w)
+    res, _ = solve_ptz(frames_dir, names, mask_dir, f0, log=log)
+    good = [i for i, r in enumerate(res) if r is not None]
+    if len(good) < 3:
+        return False
+    n = len(names)
+    R_c2w = np.array([res[i]["R_c2w"] for i in good])
+    fs = np.array([res[i]["focal_px"] for i in good])
+    # world 'up' from vertical lines if possible, else frame-1 camera's up
+    up0 = np.array([0.0, -1.0, 0.0])
+    sub = [good[k] for k in np.linspace(0, len(good) - 1, min(12, len(good))).astype(int)]
+    K = np.array([[f0, 0, solve_w / 2], [0, f0, solve_h / 2], [0, 0, 1.0]])
+    vert = vertical_from_lines([cv2.imread(str(frames_dir / names[i])) for i in sub],
+                               [res[i]["R_c2w"].T for i in sub], K, up0)
+    up, up_source = (vert[0], "vertical lines") if vert is not None else (up0, "frame 1 camera")
+    fwd = np.array([0.0, 0.0, 1.0]) - up[2] * up
+    fwd /= np.linalg.norm(fwd)
+    Rw = np.stack([np.cross(fwd, up), fwd, up])
+    flip = np.diag([1.0, -1.0, -1.0])
+    rots = np.array([Rw @ R @ flip for R in R_c2w])
+    all_idx = np.arange(n)
+    rot_all = Slerp(good, Rotation.from_matrix(rots))(np.clip(all_idx, good[0], good[-1])).as_matrix()
+    f_all = np.interp(all_idx, good, fs)
+    pos = [0.0, 0.0, args.camera_height]
+    frames_out = []
+    for i in range(n):
+        src = i * args.step
+        r = res[i]
+        frames_out.append({
+            "frame": src + 1, "time_s": round(src / info["fps"], 4),
+            "position_m": pos,
+            "rotation_quat_wxyz": [round(float(v), 6) for v in rot_to_quat_wxyz(rot_all[i])],
+            "rotation_euler_xyz_deg": [round(float(v), 3) for v in
+                                       Rotation.from_matrix(rot_all[i]).as_euler("XYZ", degrees=True)],
+            "lens_mm": round(float(f_all[i] / solve_w * args.sensor_width), 3),
+            "solved": r is not None,
+            "points_seen": int(r["inliers"]) if r else 0,
+            "reprojection_error_px": round(r["residual_px"], 3) if r else None,
+        })
+    spread = rotation_spread_deg(R_c2w)
+    zoom = float(fs.max() / fs.min() - 1)
+    resid = float(np.median([res[i]["residual_px"] for i in good[1:]])) if len(good) > 1 else 0.0
+    static = spread < 0.15 and zoom < 0.006
+    kind = ("locked off (static)" if static else
+            "zooming" if zoom > 0.02 and spread < 1 else "panning/tilting on the spot")
+    reasons = [f"the camera does not travel; it is {kind}",
+               f"position is fixed at {args.camera_height} m; rotation and zoom are tracked"]
+    if resid > 1.0:
+        reasons.append(f"background fit is loose ({resid:.2f} px): the camera may be moving "
+                       "slightly or the clip's background is shifting")
+    if "ASSUMED" in lens_source:
+        reasons.append(f"lens {lens_source}")
+    solved_frac = len(good) / n
+    if solved_frac < 1:
+        reasons.append(f"{solved_frac:.0%} of frames matched the background; the rest are "
+                       "interpolated (usually where the subject fills the frame)")
+    verdict = "good" if resid <= 1.0 and solved_frac >= 0.9 else "usable"
+    lens_mm = float(f0 / solve_w * args.sensor_width)
+    summary = {"video": video.name, "source": info, "mode": "fixed position", "verdict": verdict,
+               "reasons": reasons, "frames_used": n, "solved_fraction": round(solved_frac, 3),
+               "camera_motion": kind, "rotation_range_deg": round(spread, 3),
+               "zoom_range_pct": round(100 * zoom, 2), "background_fit_px": round(resid, 3),
+               "lens_mm_at_frame_1": round(lens_mm, 2), "lens_source": lens_source,
+               "up_source": up_source, "runtime_s": round(time.time() - t0, 1)}
+    (out / "camera_path.json").write_text(json.dumps(
+        {"summary": summary,
+         "conventions": {"units": "metres", "up": "+Z", "frame_1_camera_faces": "+Y",
+                         "rotation": "camera-to-world, Blender camera axes",
+                         "frame": "1-based frame number of the source video"},
+         "camera": {"lens_mm": round(lens_mm, 3), "sensor_width_mm": args.sensor_width,
+                    "resolution": [info["width"], info["height"]], "fps": info["fps"]},
+         "frames": frames_out}, indent=1))
+    write_csv(out / "camera_path.csv", frames_out)
+    write_blender(out / "blender_import.py", summary, info, lens_mm, args.sensor_width,
+                  frames_out, np.zeros((0, 3)), np.zeros((0, 3), np.uint8), video)
+    (out / "report.json").write_text(json.dumps(summary, indent=1))
+    (out / "report.md").write_text("\n".join([
+        f"# Camera track: {video.name}", "",
+        f"**Verdict: {verdict}.** " + " ".join(r[0].upper() + r[1:] + "." for r in reasons), "",
+        "| | |", "|---|---|",
+        f"| Camera motion | {kind} |",
+        f"| Rotation range | {spread:.2f} deg |",
+        f"| Zoom range | {100 * zoom:.1f}% |",
+        f"| Background fit | {resid:.2f} px median |",
+        f"| Frames matched | {len(good)} of {n} |",
+        f"| Lens at frame 1 | {lens_mm:.1f} mm ({lens_source}) |",
+        f"| Runtime | {summary['runtime_s']} s |", ""]))
+    log(f"done: {verdict}, camera {kind}. Results in {out}")
+    return True
+
+
 def max_gap(reg: np.ndarray) -> int:
     best = cur = 0
     for r in reg:
@@ -921,6 +1035,9 @@ for f in frames:
     cam.rotation_quaternion = q
     cam.keyframe_insert("location", frame=f["frame"])
     cam.keyframe_insert("rotation_quaternion", frame=f["frame"])
+    if "lens_mm" in f:
+        cd.lens = f["lens_mm"]
+        cd.keyframe_insert("lens", frame=f["frame"])
 ad = cam.animation_data.action
 curves = getattr(ad, "fcurves", None)
 if curves is None:  # Blender 4.4+ layered actions
@@ -959,8 +1076,8 @@ def write_blender(path, summary, info, lens_mm, sensor_w, frames, pts, cols, vid
         "summary": {"verdict": summary["verdict"], "reasons": summary["reasons"]},
         "camera": {"lens_mm": round(lens_mm, 3), "sensor_width_mm": sensor_w,
                    "resolution": [info["width"], info["height"]], "fps": info["fps"]},
-        "frames": [{k: f[k] for k in ("frame", "position_m", "rotation_quat_wxyz")}
-                   for f in frames],
+        "frames": [{k: f[k] for k in ("frame", "position_m", "rotation_quat_wxyz", "lens_mm")
+                    if k in f} for f in frames],
         "points": [[round(float(v), 3) for v in p] for p in pts],
     }
     txt = BLENDER_TEMPLATE.replace("__DATA__", json.dumps(data, separators=(",", ":")))
