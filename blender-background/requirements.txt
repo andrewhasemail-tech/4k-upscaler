@@ -1,0 +1,10 @@
+# Python 3.11 (bpy wheels are built for 3.11)
+bpy==5.0.1
+numpy<2
+opencv-python-headless
+scipy
+pillow
+torch
+torchvision
+transformers>=4.50
+ultralytics
