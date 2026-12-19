@@ -103,3 +103,39 @@ def solve_ptz(frames_dir: Path, names: list[str], mask_dir: Path | None, f0: flo
 def rotation_spread_deg(Rs):
     z = np.array([R[:, 2] for R in Rs])
     return float(math.degrees(math.acos(np.clip((z @ z.T).min(), -1, 1))))
+
+
+def homography_consistency(frames_dir: Path, names: list[str], mask_dir: Path | None,
+                           samples: int = 6):
+    """How well a single homography to frame 1 explains the background in frames
+    spread across the clip. A camera that travels produces parallax, which a
+    homography cannot fit. Returns (lowest inlier ratio, highest median residual px,
+    frames compared); (0, inf, 0) when nothing could be compared."""
+    sift = cv2.SIFT_create(4000)
+
+    def feat(n):
+        img = cv2.imread(str(frames_dir / n), cv2.IMREAD_GRAYSCALE)
+        m = None
+        if mask_dir is not None and (mask_dir / f"{n}.png").exists():
+            m = cv2.imread(str(mask_dir / f"{n}.png"), cv2.IMREAD_GRAYSCALE)
+        return sift.detectAndCompute(img, m)
+
+    k0, d0 = feat(names[0])
+    ratios, resids = [], []
+    for i in np.linspace(0, len(names) - 1, samples + 1).astype(int)[1:]:
+        k1, d1 = feat(names[i])
+        g = _match(d0, d1)
+        if len(g) < 60:
+            continue
+        p0 = np.float32([k0[a.queryIdx].pt for a in g])
+        p1 = np.float32([k1[a.trainIdx].pt for a in g])
+        H, ms = cv2.findHomography(p0, p1, cv2.RANSAC, 1.5)
+        if H is None:
+            continue
+        ok = ms.ravel() > 0
+        e = np.linalg.norm(cv2.perspectiveTransform(p0[None], H)[0] - p1, axis=1)[ok]
+        ratios.append(float(ok.mean()))
+        resids.append(float(np.median(e)))
+    if not ratios:
+        return 0.0, float("inf"), 0
+    return min(ratios), max(resids), len(ratios)

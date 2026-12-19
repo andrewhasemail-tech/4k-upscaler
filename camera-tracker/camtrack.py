@@ -592,8 +592,20 @@ def main() -> None:
         sys.exit("the camera could not be solved; see report.md")
 
     # ---- does the camera travel at all? --------------------------------------
-    if travel_ratio(rec) < args.min_travel:
-        log(f"the camera travels only {travel_ratio(rec):.3f} of the scene depth: treating "
+    # Little travel in the 3D solve, or a background that one flat warp explains
+    # across the whole clip, means a fixed-position camera (locked off, pan, tilt,
+    # zoom). Tracking it as such is far steadier than a 3D solve with no parallax.
+    tr = travel_ratio(rec)
+    fixed = tr < args.min_travel
+    if not fixed and tr < 0.15:
+        from ptz import homography_consistency
+        ratio, resid_h, n_cmp = homography_consistency(
+            frames_dir, names, mask_dir if any(mask_dir.glob("*.png")) else None)
+        fixed = n_cmp >= 3 and ratio >= 0.9 and resid_h <= 0.5
+        log(f"background vs a flat warp: {ratio:.0%} of matches fit, {resid_h:.2f} px"
+            + (" (no parallax)" if fixed else " (parallax present)"))
+    if fixed:
+        log(f"the camera travels only {tr:.3f} of the scene depth: treating "
             "it as a fixed-position camera (pan, tilt, zoom), which is steadier")
         if fixed_position_track(args, out, video, info, frames_dir, names,
                                 mask_dir if any(mask_dir.glob("*.png")) else None,
