@@ -90,8 +90,8 @@ the Settings window opens the first time. Fill in:
 * **Provider**: RunPod, Vast.ai, or *My own server*.
 * **Server token** (Vast.ai or your own server): the password you used in step 1b.
 * **Provider API key** (RunPod or Vast.ai), and for Vast.ai the **instance
-  ID**, so the app can start and stop the GPU. RunPod needs nothing else. For RunPod the server URL is filled in from
-  the pod ID; for Vast.ai and your own server, enter the URL (`http://IP:PORT`).
+  ID**, so the app can start and stop the GPU. RunPod needs nothing else.
+  For Vast.ai and your own server, also enter the URL (`http://IP:PORT`).
 
 Press **Test connection**, then **Save**. Drop clips into *Upscale In*.
 
