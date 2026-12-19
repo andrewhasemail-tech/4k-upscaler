@@ -40,7 +40,10 @@ class Settings:
     server_url: str = ""           # e.g. https://<pod-id>-8000.proxy.runpod.net
     server_token: str = ""
     provider_api_key: str = ""
-    provider_instance_id: str = ""
+    provider_instance_id: str = ""   # Vast.ai only; RunPod rents a fresh pod per batch
+    # Branch of andrewhasemail-tech/video-editer whose workers/upscale-pod a rented RunPod pod runs
+    # (the same worker Story Creator's "Upscale to 4K" rents).
+    runpod_worker_branch: str = "claude/project-thread-rezg6h"
     # Cost control
     auto_start: bool = True        # start the GPU when a clip is waiting
     auto_shutdown: bool = True     # stop the GPU when the queue is empty
