@@ -509,9 +509,9 @@ def main() -> None:
     ap.add_argument("--mask-dilate", type=int, default=12)
     ap.add_argument("--camera-model", default="SIMPLE_PINHOLE",
                     help="COLMAP camera model; SIMPLE_PINHOLE matches a Blender camera")
-    ap.add_argument("--camera-height", type=float, default=1.6,
+    ap.add_argument("--camera-height", type=float, default=None,
                     help="lens height above the ground at frame 1, in metres; sets the scale")
-    ap.add_argument("--sensor-width", type=float, default=36.0,
+    ap.add_argument("--sensor-width", type=float, default=None,
                     help="sensor width in mm used to express the focal length")
     ap.add_argument("--lens", type=float, default=None,
                     help="lens in mm (at --sensor-width) if known; fixes the focal length")
@@ -536,6 +536,7 @@ def main() -> None:
 
     t0 = time.time()
     video = args.video.resolve()
+    apply_sidecar(args, video)
     out = (args.out or Path("tracked") / video.stem).resolve()
     work = out / "work"
     frames_dir, mask_dir = work / "frames", work / "masks"
@@ -945,6 +946,33 @@ def fixed_position_track(args, out, video, info, frames_dir, names, mask_dir,
         f"| Runtime | {summary['runtime_s']} s |", ""]))
     log(f"done: {verdict}, camera {kind}. Results in {out}")
     return True
+
+
+def apply_sidecar(args, video: Path) -> None:
+    """Camera settings saved next to the clip (for example by Story Creator):
+    <clip>.camera.json or <clip name without extension>.camera.json, e.g.
+    {"lens_mm": 35, "sensor_width_mm": 36, "camera_height_m": 1.6}.
+    Command-line options win over the file."""
+    for cand in (video.with_name(video.name + ".camera.json"),
+                 video.with_name(video.stem + ".camera.json")):
+        if cand.exists():
+            try:
+                d = json.loads(cand.read_text())
+            except (OSError, ValueError) as e:
+                log(f"could not read {cand.name}: {e}")
+                break
+            if args.lens is None and d.get("lens_mm"):
+                args.lens = float(d["lens_mm"])
+            if args.sensor_width is None and d.get("sensor_width_mm"):
+                args.sensor_width = float(d["sensor_width_mm"])
+            if args.camera_height is None and d.get("camera_height_m"):
+                args.camera_height = float(d["camera_height_m"])
+            log(f"camera settings from {cand.name}: lens {args.lens} mm")
+            break
+    if args.sensor_width is None:
+        args.sensor_width = 36.0
+    if args.camera_height is None:
+        args.camera_height = 1.6
 
 
 def max_gap(reg: np.ndarray) -> int:

@@ -30,6 +30,18 @@ your set; the camera's motion stays intact.
 Coordinates match Blender: metres, Z up, ground at Z = 0, the camera at frame 1
 standing above the origin and facing +Y.
 
+## Camera settings file (for Story Creator)
+
+If a file named `<clip>.camera.json` (or `<clip name without extension>.camera.json`)
+sits next to the clip, the tracker reads it, so the app that made the shot can pass
+the lens it chose:
+
+```json
+{"lens_mm": 35, "sensor_width_mm": 36, "camera_height_m": 1.6}
+```
+
+All keys are optional; command-line options win over the file.
+
 ## Options that matter
 
 * `--camera-height` (m): lens height above the ground at frame 1. A single clip
