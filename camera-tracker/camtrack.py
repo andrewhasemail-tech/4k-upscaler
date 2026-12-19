@@ -159,6 +159,9 @@ def run_sfm(work: Path, frames_dir: Path, mask_dir: Path | None, camera_model: s
             reuse: bool = False, focal_px: float | None = None, fix_focal: bool = False,
             image_size: tuple[int, int] | None = None):
     db = work / "database.db"
+    done_flag = work / "matches.done"
+    if reuse and not done_flag.exists():
+        reuse = False   # an earlier run stopped before matching finished
     if reuse and db.exists():
         log("reusing features and matches from the last run")
     else:
@@ -179,7 +182,9 @@ def run_sfm(work: Path, frames_dir: Path, mask_dir: Path | None, camera_model: s
     ext.sift.domain_size_pooling = True  # helps on soft, AI-rendered texture
 
     if not (reuse and db.exists()):
+        done_flag.unlink(missing_ok=True)
         _extract_and_match(db, frames_dir, reader, ext, overlap, threads)
+        done_flag.write_text("ok")
 
 
     if focal_px is not None:
@@ -583,15 +588,22 @@ def main() -> None:
     cam = next(iter(rec.cameras.values()))
     f_px = float(cam.params[0])
     by_name = {rec.images[i].name: rec.images[i] for i in rec.reg_image_ids()}
-    # Frames that see very few solved points are unreliable: treat them as unsolved
-    # (interpolated) rather than trusting a pose that may have jumped.
-    counts = np.array([im.num_points3D for im in by_name.values()])
-    floor = max(40, 0.1 * float(np.median(counts))) if len(counts) else 0
-    dropped = [n for n, im in by_name.items() if im.num_points3D < floor]
-    if dropped and len(dropped) < 0.3 * len(by_name):
-        log(f"ignoring {len(dropped)} weakly tracked frame(s); they are interpolated")
-        for n in dropped:
-            del by_name[n]
+    # A frame that sees very few solved points AND sits off the path (a jump) is
+    # unreliable: treat it as unsolved (interpolated) rather than trust it.
+    order_n = [n for n in names if n in by_name]
+    if len(order_n) >= 5:
+        cnt = np.array([by_name[n].num_points3D for n in order_n])
+        Cs = np.array([by_name[n].projection_center() for n in order_n])
+        st = np.linalg.norm(np.diff(Cs, axis=0), axis=1)
+        med = max(float(np.median(st)), 1e-9)
+        nb = np.r_[st[0], np.maximum(st[:-1], st[1:]), st[-1]]   # biggest step touching each frame
+        floor = max(40, 0.1 * float(np.median(cnt)))
+        bad = (cnt < floor) & (nb > 4 * med) & (nb > 0.01 * max(st.sum(), 1e-9))
+        if 0 < bad.sum() < 0.3 * len(order_n):
+            log(f"ignoring {int(bad.sum())} weakly tracked frame(s) that jump off the path; "
+                "they are interpolated")
+            for n in np.array(order_n)[bad]:
+                del by_name[n]
     reg = np.array([n in by_name for n in names])
     idx_reg = np.flatnonzero(reg)
 
