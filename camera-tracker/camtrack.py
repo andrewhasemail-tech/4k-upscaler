@@ -101,7 +101,9 @@ def make_masks(frames_dir: Path, names: list[str], mask_dir: Path, mode: str,
             "Install it for better solves on clips with a person in frame.")
         return "none"
 
-    model = YOLO("yolov8x-seg.pt")
+    cache = Path.home() / ".cache" / "camtrack"
+    cache.mkdir(parents=True, exist_ok=True)
+    model = YOLO(str(cache / "yolov8x-seg.pt"))   # downloaded once into the cache
     mask_dir.mkdir(parents=True, exist_ok=True)
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * dilate_px + 1,) * 2)
     covered = []
@@ -214,7 +216,7 @@ def run_sfm(work: Path, frames_dir: Path, mask_dir: Path | None, camera_model: s
         broken = jump > 6 or weak < 80
         # rank: no breaks first, then most frames, fewest pieces, lowest error
         tried.append(((not broken), round(frac, 2), -len(recs), -err, m, best, len(recs)))
-        if frac >= 0.97 and len(recs) == 1 and err < 1.0 and not broken:
+        if frac >= 0.97 and len(recs) == 1 and err < 1.5 and not broken:
             break  # clean solve, no need for a second opinion
         log(f"{m} solve is not clean ({frac:.0%} of frames, {len(recs)} pieces, "
             f"{err:.2f} px, biggest jump {jump:.0f}x, weakest frame {weak} points)"
@@ -402,6 +404,19 @@ def ground_height(points, centres, up, min_frac=0.35):
     return float(np.median(layer)), int(len(layer))
 
 
+def travel_ratio(rec) -> float:
+    """Largest distance between any two camera positions / median scene depth."""
+    ids = list(rec.reg_image_ids())
+    C = np.array([rec.images[i].projection_center() for i in ids])
+    span = float(np.linalg.norm(C.max(0) - C.min(0)))
+    R, t = cam_from_world(rec.images[ids[0]])
+    pts = np.array([p.xyz for p in rec.points3D.values()])
+    if len(pts) == 0:
+        return 0.0
+    depth = float(np.median((pts @ R.T + t)[:, 2]))
+    return span / max(depth, 1e-9)
+
+
 def viewing_spread_deg(rec) -> float:
     """Largest angle between the viewing directions of any two solved frames."""
     dirs = []
@@ -446,8 +461,12 @@ def focal_from_motion(rec, w: int, starts=(1.0, 1.5, 0.7), tol=0.03):
         return None, None, []
     results.sort(key=lambda x: x[1])
     f_best = results[0][0]
+    e_best = results[0][1]
     agree = [f for f, _, _ in results if abs(f / f_best - 1) < tol]
-    if len(agree) < 2 or len(agree) < len(results) - 1:
+    # a start that ends at a different lens with (almost) the same error means the
+    # error surface is flat along the lens: the move does not determine it
+    flat = any(abs(f / f_best - 1) >= tol and e < e_best * 1.01 for f, e, _ in results)
+    if len(agree) < 2 or len(agree) < len(results) - 1 or flat:
         return None, None, []
     return f_best, results[0][2], agree
 
@@ -498,6 +517,8 @@ def main() -> None:
                     help="lens in mm (at --sensor-width) if known; fixes the focal length")
     ap.add_argument("--default-lens", type=float, default=35.0,
                     help="lens (mm) assumed when it cannot be measured from motion or lines")
+    ap.add_argument("--min-travel", type=float, default=0.03,
+                    help="below this camera travel / scene depth, track as a fixed-position camera")
     ap.add_argument("--overlap", type=int, default=12)
     ap.add_argument("--max-features", type=int, default=8192)
     ap.add_argument("--smooth", type=float, default=0.0,
@@ -563,11 +584,20 @@ def main() -> None:
         log("no 3D solve: the camera does not travel enough for parallax; "
             "solving it as a fixed-position camera (pan, tilt, zoom)")
         if fixed_position_track(args, out, video, info, frames_dir, names,
-                                mask_dir if mask_method not in ("none",) else None,
+                                mask_dir if any(mask_dir.glob("*.png")) else None,
                                 solve_w, solve_h, t0):
             return
         write_failure(out, video, n_frames)
         sys.exit("the camera could not be solved; see report.md")
+
+    # ---- does the camera travel at all? --------------------------------------
+    if travel_ratio(rec) < args.min_travel:
+        log(f"the camera travels only {travel_ratio(rec):.3f} of the scene depth: treating "
+            "it as a fixed-position camera (pan, tilt, zoom), which is steadier")
+        if fixed_position_track(args, out, video, info, frames_dir, names,
+                                mask_dir if any(mask_dir.glob("*.png")) else None,
+                                solve_w, solve_h, t0):
+            return
 
     # ---- is the lens measurable from this camera move? ---------------------
     # A camera that only translates (a straight push-in or slide) gives the
