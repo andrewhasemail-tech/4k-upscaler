@@ -184,34 +184,73 @@ def run_sfm(work: Path, frames_dir: Path, mask_dir: Path | None, camera_model: s
 
     if focal_px is not None:
         set_camera_focal(db, focal_px, *image_size)
-    log(f"solving camera and scene ({mapper} solver"
-        + (f", lens fixed at {focal_px:.0f} px" if fix_focal else "") + ")")
-    if mapper == "global":
+    n_images = len(list(frames_dir.glob("*.png")))
+    order = ["incremental", "global"] if mapper == "auto" else [mapper]
+    tried = []
+    for m in order:
+        log(f"solving camera and scene ({m} solver"
+            + (f", lens fixed at {focal_px:.0f} px" if fix_focal else "") + ")")
+        out = sparse / m
+        out.mkdir(parents=True, exist_ok=True)
+        recs = _map(m, db, frames_dir, out, threads, fix_focal)
+        if not recs:
+            continue
+        best = max(recs.values(), key=lambda r: r.num_reg_images())
+        frac = best.num_reg_images() / max(n_images, 1)
+        err = best.compute_mean_reprojection_error()
+        jump, weak = path_health(best)
+        broken = jump > 6 or weak < 80
+        # rank: no breaks first, then most frames, fewest pieces, lowest error
+        tried.append(((not broken), round(frac, 2), -len(recs), -err, m, best, len(recs)))
+        if frac >= 0.97 and len(recs) == 1 and err < 1.0 and not broken:
+            break  # clean solve, no need for a second opinion
+        log(f"{m} solve is not clean ({frac:.0%} of frames, {len(recs)} pieces, "
+            f"{err:.2f} px, biggest jump {jump:.0f}x, weakest frame {weak} points)"
+            + ("; trying the other solver" if m != order[-1] else ""))
+    if not tried:
+        return None, 0
+    *_, m, best, n = max(tried, key=lambda t: t[:4])
+    if len(tried) > 1:
+        log(f"using the {m} solve")
+    best.extract_colors_for_all_images(str(frames_dir))
+    return best, n
+
+
+def path_health(rec):
+    """(largest frame-to-frame jump relative to the median step, fewest points in a frame)."""
+    imgs = sorted((rec.images[i] for i in rec.reg_image_ids()), key=lambda im: im.name)
+    if len(imgs) < 3:
+        return 0.0, 0
+    C = np.array([im.projection_center() for im in imgs])
+    st = np.linalg.norm(np.diff(C, axis=0), axis=1)
+    med = np.median(st)
+    jump = float(st.max() / med) if med > 1e-9 else 0.0
+    if st.max() < 0.02 * max(st.sum(), 1e-9):
+        jump = min(jump, 6.0)   # tiny absolute jumps on a nearly static camera don't count
+    weak = int(min(im.num_points3D for im in imgs))
+    return jump, weak
+
+
+def _map(m, db, frames_dir, out, threads, fix_focal):
+    if m == "global":
         opts = pycolmap.GlobalPipelineOptions()
         opts.num_threads = threads
         opts.multiple_models = True
         opts.min_model_size = 5
         opts.mapper.bundle_adjustment.refine_focal_length = not fix_focal
-        opts.mapper.retriangulation.min_angle = 1.0
-        recs = pycolmap.global_mapping(db, frames_dir, sparse, opts)
-    else:
-        opts = pycolmap.IncrementalPipelineOptions()
-        opts.num_threads = threads
-        opts.multiple_models = True
-        opts.min_model_size = 5
-        opts.extract_colors = True
-        opts.ba_refine_focal_length = not fix_focal
-        opts.ba_refine_principal_point = False
-        opts.ba_refine_extra_params = True
-        opts.mapper.init_min_tri_angle = 4.0
-        opts.ba_global_frames_ratio = 1.3   # fewer full re-optimisations: faster on video
-        opts.ba_global_points_ratio = 1.3
-        recs = pycolmap.incremental_mapping(db, frames_dir, sparse, opts)
-    if not recs:
-        return None, 0
-    best = max(recs.values(), key=lambda r: r.num_reg_images())
-    best.extract_colors_for_all_images(str(frames_dir))
-    return best, len(recs)
+        return pycolmap.global_mapping(db, frames_dir, out, opts)
+    opts = pycolmap.IncrementalPipelineOptions()
+    opts.num_threads = threads
+    opts.multiple_models = True
+    opts.min_model_size = 5
+    opts.extract_colors = True
+    opts.ba_refine_focal_length = not fix_focal
+    opts.ba_refine_principal_point = False
+    opts.ba_refine_extra_params = True
+    opts.mapper.init_min_tri_angle = 4.0
+    opts.ba_global_frames_ratio = 1.3   # fewer full re-optimisations: faster on video
+    opts.ba_global_points_ratio = 1.3
+    return pycolmap.incremental_mapping(db, frames_dir, out, opts)
 
 
 # --------------------------------------------------------------------------
@@ -361,6 +400,45 @@ def viewing_spread_deg(rec) -> float:
     return float(math.degrees(math.acos(cosm)))
 
 
+def focal_from_motion(rec, w: int, starts=(1.0, 1.5, 0.7), tol=0.03):
+    """Re-run bundle adjustment with the focal length free, starting from several
+    different lenses. If the starts converge to the same focal length the camera
+    move determines the lens; if they wander apart it doesn't.
+    Returns (focal_px or None, best reconstruction, converged focals)."""
+    cid = next(iter(rec.cameras))
+    f0 = float(rec.cameras[cid].params[0])
+    fmin = w / (2 * math.tan(math.radians(120) / 2))
+    fmax = w / (2 * math.tan(math.radians(12) / 2))
+    results = []
+    for fac in starts:
+        r = pycolmap.Reconstruction(rec)
+        cam = r.cameras[cid]
+        prm = list(cam.params)
+        prm[0] = f0 * fac
+        cam.params = prm
+        o = pycolmap.BundleAdjustmentOptions()
+        o.refine_focal_length = False
+        o.refine_extra_params = False
+        o.ceres.solver_options.max_num_iterations = 30
+        pycolmap.bundle_adjustment(r, o)     # let poses settle for this lens
+        o.refine_focal_length = True
+        o.ceres.solver_options.max_num_iterations = 100
+        pycolmap.bundle_adjustment(r, o)
+        f = float(r.cameras[cid].params[0])
+        err = r.compute_mean_reprojection_error()
+        if math.isfinite(err) and err < 5 and fmin < f < fmax:
+            results.append((f, err, r))
+    log("lens test: " + ", ".join(f"{f / w * 36:.1f} mm ({e:.3f} px)" for f, e, _ in results))
+    if len(results) < 2:
+        return None, None, []
+    results.sort(key=lambda x: x[1])
+    f_best = results[0][0]
+    agree = [f for f, _, _ in results if abs(f / f_best - 1) < tol]
+    if len(agree) < 2 or len(agree) < len(results) - 1:
+        return None, None, []
+    return f_best, results[0][2], agree
+
+
 def fallback_focal(args, frames_dir: Path, names: list[str], w: int):
     """Focal length (px) when motion can't give it: learned estimate, lines, or default."""
     pick = [names[i] for i in np.linspace(0, len(names) - 1, min(8, len(names))).astype(int)]
@@ -407,14 +485,12 @@ def main() -> None:
                     help="lens in mm (at --sensor-width) if known; fixes the focal length")
     ap.add_argument("--default-lens", type=float, default=35.0,
                     help="lens (mm) assumed when it cannot be measured from motion or lines")
-    ap.add_argument("--min-turn", type=float, default=6.0,
-                    help="degrees the camera must turn for the lens to be solved from motion")
     ap.add_argument("--overlap", type=int, default=12)
     ap.add_argument("--max-features", type=int, default=8192)
     ap.add_argument("--smooth", type=float, default=0.0,
                     help="Gaussian smoothing of the path in frames (0 = off)")
-    ap.add_argument("--mapper", choices=["incremental", "global"], default="incremental",
-                    help="incremental (COLMAP, most accurate) or global (GLOMAP, faster on long clips)")
+    ap.add_argument("--mapper", choices=["auto", "incremental", "global"], default="auto",
+                    help="auto: incremental (most accurate), and global too if that isn't clean")
     ap.add_argument("--reuse-matches", action="store_true",
                     help="skip feature finding and matching if a previous run's database exists")
     ap.add_argument("--reuse-solve", action="store_true", help=argparse.SUPPRESS)
@@ -449,10 +525,14 @@ def main() -> None:
         mask_method = make_masks(frames_dir, names, mask_dir, args.mask, args.mask_dilate)
     focal_fixed = None
     lens_source = "solved from camera motion"
+    # Without a given lens the first solve lets the lens float (holding a wrong
+    # lens fixed distorts the whole solve); the test below then checks whether
+    # the motion really pinned it down.
+    f_start = args.default_lens / args.sensor_width * solve_w
     if args.lens:
         focal_fixed = args.lens / args.sensor_width * solve_w
         lens_source = f"given ({args.lens} mm)"
-    sparse_dirs = sorted((work / "sparse").glob("*/images.bin")) if args.reuse_solve else []
+    sparse_dirs = sorted((work / "sparse").glob("**/images.bin")) if args.reuse_solve else []
     if sparse_dirs:
         log("reusing the last solve")
         recs = [pycolmap.Reconstruction(str(p.parent)) for p in sparse_dirs]
@@ -463,8 +543,8 @@ def main() -> None:
         rec, n_models = run_sfm(work, frames_dir,
                                 mask_dir if mask_method not in ("none",) else None,
                                 args.camera_model, args.overlap, args.max_features,
-                                args.threads, args.mapper, args.reuse_matches, focal_fixed,
-                                focal_fixed is not None, (solve_w, solve_h))
+                                args.threads, args.mapper, args.reuse_matches,
+                                focal_fixed, focal_fixed is not None, (solve_w, solve_h))
     if rec is None or rec.num_reg_images() < 3:
         write_failure(out, video, n_frames)
         sys.exit("the camera could not be solved; see report.md")
@@ -474,29 +554,44 @@ def main() -> None:
     # solver no handle on focal length: any lens fits, with the scene stretched
     # in depth. Turning the camera is what pins it down.
     rot_spread = viewing_spread_deg(rec)
-    f_solved = float(next(iter(rec.cameras.values())).params[0])
-    hfov_solved = math.degrees(2 * math.atan(solve_w / (2 * f_solved)))
     lens_note = None
-    if focal_fixed is None and not args.reuse_solve and (
-            rot_spread < args.min_turn or not 15 <= hfov_solved <= 110):
-        f_est, lens_source = fallback_focal(args, frames_dir, names, solve_w)
-        lens_note = (f"the camera turns only {rot_spread:.1f} deg, too little to measure "
-                     f"the lens from motion; lens {lens_source}")
-        log(lens_note + "; solving again with it fixed")
-        focal_fixed = f_est
-        rec2, n2 = run_sfm(work, frames_dir, None, args.camera_model, args.overlap,
-                           args.max_features, args.threads, args.mapper, True, focal_fixed,
-                           True, (solve_w, solve_h))
-        if rec2 is not None and rec2.num_reg_images() >= 0.8 * rec.num_reg_images():
-            rec, n_models = rec2, n2
+    if focal_fixed is None and not args.reuse_solve:
+        log("testing whether the camera move pins down the lens")
+        f_obs, rec_obs, starts = focal_from_motion(rec, solve_w)
+        if f_obs is not None:
+            rec = rec_obs
+            lens_source = (f"solved from camera motion ({len(starts)} independent starts "
+                           f"agree within {max(abs(x / f_obs - 1) for x in starts) * 100:.1f}%)")
         else:
-            lens_note += "; the fixed-lens solve failed, so the free solve is kept"
-            lens_source = "solved from camera motion (unreliable)"
+            f_est, lens_source = fallback_focal(args, frames_dir, names, solve_w)
+            lens_note = (f"this camera move (turning {rot_spread:.1f} deg) does not pin down "
+                         f"the lens; lens {lens_source}")
+            focal_fixed = f_est
+            rec2, n2 = None, 0
+            if True:
+                log(lens_note + "; solving again with it fixed")
+                rec2, n2 = run_sfm(work, frames_dir, None, args.camera_model, args.overlap,
+                               args.max_features, args.threads, args.mapper, True, focal_fixed,
+                               True, (solve_w, solve_h))
+            if rec2 is not None and rec2.num_reg_images() >= 0.8 * rec.num_reg_images():
+                rec, n_models = rec2, n2
+            else:
+                lens_note += "; that solve failed, so the free-lens solve is kept"
+                lens_source = "solved from camera motion (unreliable)"
 
     # ---- collect raw poses ------------------------------------------------
     cam = next(iter(rec.cameras.values()))
     f_px = float(cam.params[0])
     by_name = {rec.images[i].name: rec.images[i] for i in rec.reg_image_ids()}
+    # Frames that see very few solved points are unreliable: treat them as unsolved
+    # (interpolated) rather than trusting a pose that may have jumped.
+    counts = np.array([im.num_points3D for im in by_name.values()])
+    floor = max(40, 0.1 * float(np.median(counts))) if len(counts) else 0
+    dropped = [n for n, im in by_name.items() if im.num_points3D < floor]
+    if dropped and len(dropped) < 0.3 * len(by_name):
+        log(f"ignoring {len(dropped)} weakly tracked frame(s); they are interpolated")
+        for n in dropped:
+            del by_name[n]
     reg = np.array([n in by_name for n in names])
     idx_reg = np.flatnonzero(reg)
 

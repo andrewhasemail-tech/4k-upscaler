@@ -46,6 +46,21 @@ def umeyama(src, dst):
     return c, R, t
 
 
+def fit_similarity(ep, er, tp, tr):
+    """Best similarity est->truth: rotation from the camera orientations (well defined
+    even for straight paths), then scale and offset from the positions."""
+    M = np.einsum("nij,nkj->ik", tr, er)
+    U, _, Vt = np.linalg.svd(M)
+    D = np.eye(3)
+    D[2, 2] = np.sign(np.linalg.det(U @ Vt))
+    R = U @ D @ Vt
+    e0, t0 = ep - ep.mean(0), tp - tp.mean(0)
+    re = e0 @ R.T
+    c = float((re * t0).sum() / max((re ** 2).sum(), 1e-12))
+    t = tp.mean(0) - c * R @ ep.mean(0)
+    return c, R, t
+
+
 def rot_err_deg(Ra, Rb):
     c = (np.trace(Ra.T @ Rb) - 1) / 2
     return math.degrees(math.acos(max(-1.0, min(1.0, c))))
@@ -98,7 +113,7 @@ def main():
     pos_err = np.linalg.norm(ep - tp_a, axis=1)
     rot_err = np.array([rot_err_deg(er[i], tr_a[i]) for i in range(len(common))])
 
-    c, R, t = umeyama(ep, tp_a)
+    c, R, t = fit_similarity(ep, er, tp_a, tr_a)
     ep_s = (c * (R @ ep.T)).T + t
     shape_err = np.linalg.norm(ep_s - tp_a, axis=1)
     # rotation relative to frame 1 (independent of how the world is placed)
