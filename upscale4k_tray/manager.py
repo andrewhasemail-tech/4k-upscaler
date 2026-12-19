@@ -25,6 +25,7 @@ VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm", ".mts", ".m2ts", 
               ".wmv", ".mpg", ".mpeg", ".flv", ".3gp", ".mxf", ".dv", ".vob"}
 ACTIVE = ("waiting", "uploading", "processing", "downloading")
 MAX_RETRIES = 3
+SETUP_LIMIT = 40 * 60  # a rented GPU that hasn't answered by then is deleted
 
 
 @dataclass
@@ -74,6 +75,8 @@ class Manager:
         self._last_active = time.time()
         self._last_start_request = 0.0
         self._last_health = 0.0
+        self._last_note = ""
+        self._client_key: tuple[str, str] | None = None
         self._stop = threading.Event()
         self._load()
         self.apply_settings(settings)
@@ -122,7 +125,8 @@ class Manager:
     def apply_settings(self, settings: Settings) -> None:
         self.settings = settings
         self.provider: Provider = make_provider(settings)
-        self.client = WorkerClient(self.provider.server_url(), settings.server_token)
+        self._client_key = None
+        self._sync_client()
         Path(settings.in_dir).mkdir(parents=True, exist_ok=True)
         Path(settings.out_dir).mkdir(parents=True, exist_ok=True)
 
@@ -221,6 +225,7 @@ class Manager:
         pending = [i for i in self.snapshot() if i.state in ACTIVE]
         if pending:
             self._last_active = time.time()
+            self._last_note = ""
             if not self._ensure_gpu():
                 return
             self._dispatch(pending)
@@ -229,6 +234,8 @@ class Manager:
             # running (e.g. started by hand) still gets shut down when idle.
             if time.time() - self._last_health > 60:
                 self._healthy()
+                if self.provider.rents and self.provider.server_url() and self.gpu_state != "online":
+                    self.gpu_state = "starting"   # a pod from before is still around: let idle shutdown see it
             self._maybe_idle_shutdown()
 
     # ---- folder watching ---------------------------------------------
@@ -273,13 +280,33 @@ class Manager:
             return False
 
     # ---- GPU power ---------------------------------------------------
+    def _sync_client(self) -> None:
+        """Point the worker client at the provider's current machine (a rented pod changes)."""
+        key = (self.provider.server_url(), self.provider.token())
+        if key != self._client_key:
+            self._client_key = key
+            self.client = WorkerClient(*key)
+
+    def _notify_once(self, title: str, msg: str) -> None:
+        """Notify, but don't repeat the same message every few minutes."""
+        if (title, msg) != self._last_note:
+            self._last_note = (title, msg)
+            self.notify(title, msg)
+
     def _healthy(self) -> bool:
         self._last_health = time.time()
-        if not self.provider.server_url() or not self.settings.server_token:
+        if not self.provider.configured() and not (self.provider.rents and self.settings.provider_api_key.strip()):
             self.gpu_state = "not set up"
+            return False
+        self._sync_client()
+        if not self.provider.server_url():   # renting provider with no pod right now
+            if self.gpu_state in ("unknown", "online"):
+                self.gpu_state = "stopped"
+                self._changed()
             return False
         try:
             self.gpu_info = self.client.health()
+            self.provider.mark_answered()
             if self.gpu_state != "online":
                 self.gpu_state = "online"
                 self._changed()
@@ -295,14 +322,28 @@ class Manager:
             return False
         s = self.settings
         if self.provider.can_power and s.auto_start:
+            if self.provider.rents and self.provider.setup_seconds() > SETUP_LIMIT:
+                # The pod never answered: don't keep paying for it.
+                self._power_off(quiet=True)
+                self.paused = True
+                self.notify("The GPU didn't finish setting up",
+                            f"It was deleted after {SETUP_LIMIT // 60:.0f} minutes. Press Resume to try a new one.")
+                self._changed()
+                return False
             # Ask at most every 3 minutes; the provider may take a while.
             if time.time() - self._last_start_request > 180:
                 self._last_start_request = time.time()
+                had = self.provider.server_url()
                 try:
                     self.provider.start()
-                    self.notify("Starting GPU", "Your clips will start once the GPU is up.")
-                except requests.RequestException as exc:
-                    self.notify("Couldn't start the GPU", str(exc)[:200])
+                    self._sync_client()
+                    if not self.provider.rents:
+                        self.notify("Starting GPU", "Your clips will start once the GPU is up.")
+                    elif self.provider.server_url() != had:
+                        self.notify("Renting a GPU", "A fresh GPU sets itself up in about 5 to 15 "
+                                    "minutes, then your clips start.")
+                except (requests.RequestException, RuntimeError) as exc:
+                    self._notify_once("Couldn't start the GPU", str(exc)[:200])
             if self.gpu_state != "starting":
                 self.gpu_state = "starting"
                 self._changed()
@@ -327,14 +368,21 @@ class Manager:
             pass
         self._power_off()
 
-    def _power_off(self) -> None:
+    def _power_off(self, quiet: bool = False) -> None:
         self.gpu_state = "stopping"
         self._changed()
         try:
             self.provider.stop()
+            self._sync_client()
             self.gpu_state = "stopped"
-            self.notify("GPU stopped", "The queue is empty, so the GPU was shut down.")
-        except requests.RequestException as exc:
+            if quiet:
+                pass
+            elif self.provider.rents:
+                self.notify("GPU deleted", "The queue is empty, so the rented GPU was deleted. "
+                            "Nothing is billing now.")
+            else:
+                self.notify("GPU stopped", "The queue is empty, so the GPU was shut down.")
+        except (requests.RequestException, RuntimeError) as exc:
             self.gpu_state = "online"
             self.notify("Couldn't stop the GPU", f"Stop it in your provider's dashboard. {exc}"[:200])
         self._changed()
@@ -469,7 +517,15 @@ class Manager:
 
         try:
             self.client.download(it.job_id, dest, cb)
-        except (requests.RequestException, WorkerError) as exc:
+        except WorkerError as exc:
+            if str(exc).startswith("404"):
+                # The GPU was replaced before the result came back: send the clip again.
+                self._update(key, state="waiting", job_id=None, error="GPU was replaced; re-sending")
+                self._changed()
+                return
+            self._fail_or_retry(key, str(exc), "downloading")
+            return
+        except requests.RequestException as exc:
             self._fail_or_retry(key, str(exc), "downloading")
             return
         try:

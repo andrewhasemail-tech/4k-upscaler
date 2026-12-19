@@ -133,13 +133,15 @@ def test_idle_shutdown_calls_provider(tmp_path, monkeypatch, worker):
     m, notes = make_manager(tmp_path, monkeypatch, worker, idle_minutes=1)
     calls = []
 
-    class FakePower:
+    from upscale4k_tray.providers import Provider
+
+    class FakePower(Provider):
         can_power = True
         def server_url(self): return worker
         def start(self): calls.append("start")
         def stop(self): calls.append("stop")
 
-    m.provider = FakePower()
+    m.provider = FakePower(m.settings)
     m.tick()                      # healthy, nothing queued
     assert m.gpu_state == "online" and calls == []
     m._last_active -= 61          # a minute of idleness passes
@@ -166,3 +168,104 @@ def test_add_files_copies_videos_into_upscale_in(tmp_path, monkeypatch):
     assert names == ["loose.mkv", "one.mp4", "two.mov"]
     # Partially copied files are hidden from the scanner until complete.
     assert not list(in_dir.glob(".*.copying"))
+
+
+class FakeRunPod:
+    """Stands in for RunPod's pod API; a "rented pod" is the local test worker."""
+
+    def __init__(self, worker_url):
+        self.worker_url = worker_url
+        self.pods = {}
+        self.calls = []
+
+    def install(self, monkeypatch):
+        import upscale4k_tray.providers as prov
+
+        fake = self
+
+        class Resp:
+            def __init__(self, code, body=None):
+                self.status_code, self._body = code, body
+                self.ok = code < 400
+                self.content = b"x"
+            def json(self): return self._body
+            def raise_for_status(self):
+                if not self.ok:
+                    raise requests.HTTPError(str(self.status_code))
+
+        def post(url, json=None, headers=None, timeout=None):
+            fake.calls.append(("POST", url, json))
+            pid = f"pod{len(fake.pods) + 1}"
+            fake.pods[pid] = {"id": pid, "desiredStatus": "RUNNING", "env": json["env"]}
+            return Resp(200, {"id": pid})
+
+        def get(url, headers=None, timeout=None):
+            pid = url.rsplit("/", 1)[1]
+            if pid == "pods":
+                return Resp(200, list(fake.pods.values()))
+            return Resp(200, fake.pods[pid]) if pid in fake.pods else Resp(404, {})
+
+        def delete(url, headers=None, timeout=None):
+            pid = url.rsplit("/", 1)[1]
+            fake.calls.append(("DELETE", pid, None))
+            return Resp(200, {}) if fake.pods.pop(pid, None) else Resp(404, {})
+
+        monkeypatch.setattr(prov.requests, "post", post)
+        monkeypatch.setattr(prov.requests, "get", get)
+        monkeypatch.setattr(prov.requests, "delete", delete)
+        monkeypatch.setattr(prov.RunPodProvider, "server_url",
+                            lambda self: fake.worker_url if self.pod else "")
+
+
+def test_runpod_rents_a_gpu_per_batch_and_deletes_it(tmp_path, monkeypatch, worker):
+    rp = FakeRunPod(worker)
+    rp.install(monkeypatch)
+    m, notes = make_manager(tmp_path, monkeypatch, "", target="1080p", idle_minutes=1)
+    m.settings.provider, m.settings.provider_api_key = "runpod", "key"
+    m.apply_settings(m.settings)
+    # The worker fixture only accepts TOKEN; make the rented pod's one-off password that.
+    monkeypatch.setattr("upscale4k_tray.providers.secrets.token_hex", lambda n: TOKEN)
+
+    m.tick()
+    assert m.gpu_state == "stopped" and not rp.pods            # nothing rented while idle
+
+    make_clip(Path(m.settings.in_dir) / "r.mp4")
+    run_until(m, lambda: all(i.state == "done" for i in m.items.values()) and m.items)
+    assert len(rp.pods) == 1
+    body = rp.calls[0][2]
+    assert body["name"] == "upscale4k-app" and body["gpu"]["id"] == "NVIDIA L40S"
+    assert body["env"]["UPSCALE4K_IDLE_ACTION"] == "terminate" and "start.sh" in body["cmd"][2]
+    assert any(t == "Renting a GPU" for t, _ in notes)
+
+    m._last_active -= 61
+    m.tick()
+    assert not rp.pods and m.gpu_state == "stopped"            # deleted, nothing billing
+    assert any(t == "GPU deleted" for t, _ in notes)
+    assert not (Path(os.environ["UPSCALE4K_HOME"]) / "rented_pod.json").exists()
+
+
+def test_runpod_replaces_a_pod_that_disappeared(tmp_path, monkeypatch, worker):
+    rp = FakeRunPod(worker)
+    rp.install(monkeypatch)
+    m, _ = make_manager(tmp_path, monkeypatch, "", target="1080p")
+    m.settings.provider, m.settings.provider_api_key = "runpod", "key"
+    m.apply_settings(m.settings)
+    m.provider._remember({"id": "oldpod", "token": "stale", "rented_at": time.time()})
+    m.provider.start()                                        # oldpod is gone on RunPod
+    assert m.provider.pod["id"] == "pod1" and m.provider.pod["token"] != "stale"
+
+
+def test_runpod_gives_up_on_a_pod_that_never_answers(tmp_path, monkeypatch, worker):
+    rp = FakeRunPod("http://127.0.0.1:9")                     # nothing listens there
+    rp.install(monkeypatch)
+    m, notes = make_manager(tmp_path, monkeypatch, "", target="1080p")
+    m.settings.provider, m.settings.provider_api_key = "runpod", "key"
+    m.apply_settings(m.settings)
+    make_clip(Path(m.settings.in_dir) / "n.mp4")
+    for _ in range(3):
+        m.tick()
+    assert len(rp.pods) == 1 and m.gpu_state == "starting"
+    m.provider.pod["rented_at"] -= 41 * 60
+    m.tick()
+    assert not rp.pods and m.paused
+    assert any("didn't finish" in t for t, _ in notes)

@@ -52,6 +52,13 @@ GPU_TEXT = {
     "stopped": ("GPU asleep, wakes when you add clips", MUTED),
     "not set up": ("GPU not connected yet", RED),
 }
+# RunPod: a fresh GPU is rented for each batch and deleted afterwards.
+RENTED_GPU_TEXT = {
+    "starting": ("Renting a GPU and setting it up (5 to 15 min)", AMBER),
+    "stopping": ("Deleting the rented GPU", AMBER),
+    "stopped": ("No GPU rented. One is rented when you add clips", MUTED),
+    "not set up": ("Add your RunPod API key in Settings", RED),
+}
 
 
 def open_path(path: str | Path) -> None:
@@ -377,6 +384,8 @@ class MainWindow:
         self.clear_btn.configure(state="normal" if done else "disabled")
 
         text, color = GPU_TEXT.get(m.gpu_state, (m.gpu_state, MUTED))
+        if m.provider.rents:
+            text, color = RENTED_GPU_TEXT.get(m.gpu_state, (text, color))
         if m.gpu_state == "online" and m.gpu_info.get("gpu"):
             text = f"GPU online · {m.gpu_info['gpu']}"
         if m.paused:
@@ -404,7 +413,7 @@ class SettingsWindow(ctk.CTkToplevel):
         tabs.pack(fill="both", expand=True, padx=16, pady=(8, 0))
         gpu_tab = tabs.add("Cloud GPU")
         gen_tab = tabs.add("General")
-        tabs.set("Cloud GPU" if not s.server_token else "General")
+        tabs.set("Cloud GPU" if not app.manager.provider.configured() and not s.provider_api_key else "General")
 
         # --- General
         self._folder(gen_tab, "Videos to upscale (Upscale In)", "in_dir", s.in_dir)
@@ -427,18 +436,24 @@ class SettingsWindow(ctk.CTkToplevel):
         self.fields.pack(fill="x", padx=8, pady=(8, 0))
         self.rows: dict[str, ctk.CTkFrame] = {}
         self._entry("api_key", "API key", "provider_api_key", s.provider_api_key, secret=True,
-                    hint="Lets the app wake the GPU and put it to sleep.")
+                    hint="Lets the app start the GPU and shut it down.")
+        self.rent_note = ctk.CTkLabel(
+            self.fields, text_color=MUTED, font=ctk.CTkFont(size=11), justify="left", wraplength=480,
+            text="Needs a key with read/write access to pods. When clips are waiting, the app rents a "
+                 "fresh 48 GB GPU, which sets itself up in 5 to 15 minutes, and deletes it when the queue "
+                 "is done. Nothing is kept on RunPod in between, so nothing bills while you aren't upscaling.")
+        self.rows["rent_note"] = self.rent_note
         self._entry("instance", "Pod / instance ID", "provider_instance_id", s.provider_instance_id)
         self._entry("url", "Server address", "server_url", s.server_url,
                     hint="Example: http://203.0.113.5:8000")
         self._entry("token", "Server password", "server_token", s.server_token, secret=True,
                     hint="The UPSCALE4K_TOKEN you chose when setting up the GPU.")
         self.power = ctk.CTkFrame(gpu_tab, fg_color="transparent")
-        self._switch(self.power, "Wake the GPU when clips are waiting", "auto_start", s.auto_start)
+        self._switch(self.power, "Start a GPU when clips are waiting", "auto_start", s.auto_start)
         row = ctk.CTkFrame(self.power, fg_color="transparent")
         row.pack(anchor="w", padx=16, pady=6)
         self.v["auto_shutdown"] = ctk.BooleanVar(value=s.auto_shutdown)
-        ctk.CTkSwitch(row, text="Put the GPU to sleep after", variable=self.v["auto_shutdown"],
+        ctk.CTkSwitch(row, text="Shut the GPU down after", variable=self.v["auto_shutdown"],
                       progress_color=ACCENT).pack(side="left")
         self.v["idle_minutes"] = ctk.StringVar(value=str(s.idle_minutes))
         ctk.CTkEntry(row, textvariable=self.v["idle_minutes"], width=46, height=28,
@@ -493,7 +508,7 @@ class SettingsWindow(ctk.CTkToplevel):
 
     def _show_provider_fields(self) -> None:
         p = self._provider_key()
-        wanted = {"runpod": ["api_key", "instance", "token"],
+        wanted = {"runpod": ["api_key", "rent_note"],
                   "vast": ["api_key", "instance", "url", "token"],
                   "manual": ["url", "token"]}[p]
         for name, row in self.rows.items():
@@ -529,8 +544,13 @@ class SettingsWindow(ctk.CTkToplevel):
         def work() -> None:
             try:
                 s = self._collect()
-                info = WorkerClient(make_provider(s).server_url(), s.server_token, timeout=10).health()
-                msg = f"✓ Connected to {info.get('gpu') or 'the server'} · {info.get('disk_free_gb')} GB free"
+                p = make_provider(s)
+                if p.rents:
+                    p.check_key()
+                    msg = "✓ RunPod accepted the key. A GPU is rented when you add clips."
+                else:
+                    info = WorkerClient(p.server_url(), p.token(), timeout=10).health()
+                    msg = f"✓ Connected to {info.get('gpu') or 'the server'} · {info.get('disk_free_gb')} GB free"
                 color = GREEN
             except Exception as exc:  # noqa: BLE001 - show any failure to the user
                 msg, color = f"✗ Couldn't connect: {str(exc)[:120]}", RED
@@ -652,7 +672,7 @@ class TrayApp:
     def run(self) -> None:
         self.manager.start()
         self.icon.run_detached()
-        if not self.manager.settings.server_token:
+        if not self.manager.provider.configured() and not self.manager.settings.provider_api_key:
             self.root.after(400, self.show_settings)
         self.root.after(500, self._tick)
         self.root.mainloop()

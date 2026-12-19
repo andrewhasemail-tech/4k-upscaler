@@ -40,15 +40,29 @@ Laptop (Windows)                          Rented GPU (Linux)
   1080p), format (H.265 MP4, H.264 MP4, ProRes MOV), the GPU provider, and the
   idle time before shutdown.
 * **GPU providers** (`upscale4k_tray/providers.py`): *My own server* (you start
-  and stop it), **RunPod** and **Vast.ai** (started and stopped through their
-  APIs). Adding another provider is one small class.
+  and stop it), **RunPod** (a fresh GPU rented for each batch and deleted
+  afterwards, so nothing bills in between) and **Vast.ai** (a fixed instance
+  started and stopped through its API). Adding another provider is one small class.
 * **Worker** (`upscale4k_worker`): a token-protected HTTP API that runs jobs
   one at a time, copies the source's audio and subtitles into the result, and
   deletes files once the laptop has downloaded them.
 
 ## Setup
 
-### 1. Rent and set up the GPU (once)
+### 1. RunPod: nothing to set up
+
+With RunPod, all the app needs is a RunPod API key with read/write access to
+pods. When clips are waiting it rents an `upscale4k-app` pod on the first free
+48 GB GPU (L40S, RTX 6000 Ada, L40, RTX A6000, A40) with a one-off password.
+The pod downloads `workers/upscale-pod/start.sh` from
+[video-editer](https://github.com/andrewhasemail-tech/video-editer) (the same
+worker Story Creator's *Upscale to 4K* rents) and sets itself up, which takes
+about 5 to 15 minutes. When the queue has been empty for the idle time in
+Settings the app deletes the pod. As safety nets the pod deletes itself after
+20 idle minutes, RunPod stops it after 12 hours, and the app deletes a pod that
+hasn't answered within 40 minutes and pauses the queue.
+
+### 1b. Vast.ai or your own server: set up the GPU (once)
 
 Pick a machine with a large NVIDIA GPU. For the 7B SeedVR2 model at 4K an
 80 GB card (A100 80GB or H100) is the safe choice. On a smaller card, use the
@@ -74,9 +88,9 @@ Download `Upscale4K.exe` from the latest CI run (Actions → *ci* →
 the Settings window opens the first time. Fill in:
 
 * **Provider**: RunPod, Vast.ai, or *My own server*.
-* **Server token**: the password you used in step 1.
-* **Provider API key** and **Pod / instance ID** (RunPod or Vast.ai), so the
-  app can start and stop the GPU. For RunPod the server URL is filled in from
+* **Server token** (Vast.ai or your own server): the password you used in step 1b.
+* **Provider API key** (RunPod or Vast.ai), and for Vast.ai the **instance
+  ID**, so the app can start and stop the GPU. RunPod needs nothing else. For RunPod the server URL is filled in from
   the pod ID; for Vast.ai and your own server, enter the URL (`http://IP:PORT`).
 
 Press **Test connection**, then **Save**. Drop clips into *Upscale In*.
