@@ -38,6 +38,15 @@ meas={
  "shoulder_to_hip_z": B["upperarm01.L"][0].z-B["upperleg01.L"][0].z,
  "head_top_z": None,
 }
+mk=h.modifiers.get('Hide helpers'); mk.show_viewport=False; bpy.context.view_layer.update(); dg=bpy.context.evaluated_depsgraph_get()
+e=h.evaluated_get(dg); mm=e.to_mesh()
+def gc(name):
+    gi=h.vertex_groups[name].index; pts=[e.matrix_world@v.co for v in mm.vertices if any(g.group==gi and g.weight>0.5 for g in v.groups)]
+    return sum(pts,Vector())/len(pts)
+le,re_,mo=gc("joint-l-eye"),gc("joint-r-eye"),gc("joint-mouth")
+meas["ipd"]=(le-re_).length; meas["eye_mouth_v"]=((le+re_)/2).z-mo.z
+meas["hand_over_ipd"]=meas["hand"]/meas["ipd"]
+e.to_mesh_clear(); mk.show_viewport=True
 # head height: top of mesh to chin approx = top - jaw bone? use head bone
 print("HEADBONES",[ (n,round(B[n][0].z,3),round(B[n][1].z,3)) for n in B if n in("head","neck01","neck02","neck03","jaw","spine01")])
 json.dump({k:v for k,v in meas.items()}, open(cfg["out"]+"_meas.json","w"), indent=1)

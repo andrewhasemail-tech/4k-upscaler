@@ -1,5 +1,6 @@
 import bpy, bmesh, json, os, sys, math
-args=sys.argv[sys.argv.index("--")+1:]; src, outdir = args
+args=sys.argv[sys.argv.index("--")+1:]; src, outdir = args[:2]
+TARGET_H=float(args[2]) if len(args)>2 else None
 os.makedirs(outdir, exist_ok=True)
 bpy.ops.wm.open_mainfile(filepath=os.path.abspath(src))
 h=bpy.data.objects["Human"]; rig=bpy.data.objects["Human.rig"]
@@ -56,6 +57,12 @@ parts.use_fake_user=True
 h.data.materials.clear(); h.data.materials.append(skin)
 for p in h.data.polygons: p.material_index=0
 bpy.ops.object.shade_smooth()
+if TARGET_H:
+    zs=[(h.matrix_world@v.co).z for v in h.data.vertices]; f=TARGET_H/(max(zs)-min(zs))
+    rig.scale=(f,f,f); vl.update()
+    for o in vl.objects: o.select_set(o in (h,rig))
+    vl.objects.active=rig; bpy.ops.object.transform_apply(location=False,rotation=False,scale=True)
+    print("SCALED",f)
 # lock bone lengths
 for pb in rig.pose.bones:
     pb.lock_scale=(True,True,True)

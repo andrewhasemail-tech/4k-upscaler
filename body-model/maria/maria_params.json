@@ -1,4 +1,37 @@
-{"macro":{"gender":0.0,"age":0.52,"muscle":0.45,"weight":0.3,"height":0.61,"proportions":0.6,"cupsize":0.5,"firmness":0.6,"race":{"caucasian":0.8,"asian":0.1,"african":0.1}},
- "targets":{"torso/measure-shoulder-dist-decr":1.0,"arms/measure-upperarm-length-incr":0.05,"arms/measure-lowerarm-length-incr":0.25,"torso/measure-napetowaist-dist-decr":1.0,"torso/measure-waisttohip-dist-decr":0.3,
- "neck/measure-neck-height-incr":0.5,"neck/measure-neck-circ-decr":0.4,"arms/measure-upperarm-circ-decr":0.4,"torso/measure-waist-circ-decr":0.3},
- "rig":"default"}
+{
+ "macro": {
+  "gender": 0.0,
+  "age": 0.52,
+  "muscle": 0.45,
+  "weight": 0.3,
+  "height": 0.61,
+  "proportions": 0.6,
+  "cupsize": 0.5,
+  "firmness": 0.6,
+  "race": {
+   "caucasian": 0.8,
+   "asian": 0.1,
+   "african": 0.1
+  }
+ },
+ "targets": {
+  "torso/measure-shoulder-dist-incr": 1.0,
+  "arms/measure-upperarm-length-incr": 1.2,
+  "arms/measure-lowerarm-length-incr": 0.7,
+  "torso/measure-napetowaist-dist-incr": 0.6,
+  "legs/upperlegs-height-decr": 0.15,
+  "legs/lowerlegs-height-decr": 0.2,
+  "neck/measure-neck-height-incr": 0.5,
+  "neck/measure-neck-circ-decr": 0.4,
+  "arms/measure-upperarm-circ-decr": 0.4,
+  "torso/measure-waist-circ-decr": 0.3,
+  "head/head-scale-vert-incr": 0.4,
+  "head/head-scale-horiz-incr": 0.4,
+  "head/head-scale-depth-incr": 0.4,
+  "hip/hip-scale-horiz-incr": 0.2,
+  "hands/l-hand-scale-incr": 0.2,
+  "hands/r-hand-scale-incr": 0.2
+ },
+ "rig": "default",
+ "target_height_m": 1.69
+}
