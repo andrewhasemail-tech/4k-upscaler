@@ -133,6 +133,11 @@ What makes round 4 unlike the photo, biggest first:
 3. The bed is a different design and colour (worst single tile, 0.55).
 4. Floor: soft, few dark seams; real wood floors measure 2x more texture.
 
+## Human verdicts (ground truth for calibrating the scorer)
+- 2026-12-21: walls in round 3 still slightly too grainy; floor planks must run front-to-back.
+- 2026-12-21 (latest Unreal render): floor, baseboards and window sills look fine; window cross frames look
+  slightly pixelated (aliasing); foot shadows still look unusual (foot-shadow benchmark thread).
+
 ## Agent workflow
 1. Baseline: `render_passes.py` (photo camera) + `bench_scene.py` -> sheet and fixes for every object.
 2. One object agent per object (`OBJECT_AGENT.md`): describe the material from the photo crop, pick
