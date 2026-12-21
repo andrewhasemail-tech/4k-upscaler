@@ -188,5 +188,45 @@
   "resolution": "3840x2160",
   "lighting": "soft indoor daylight",
   "lighting_checked_by": "looked at by eye from a 3-frame contact sheet"
+ },
+ "pexels_8348780": {
+  "source": "Pexels",
+  "licence": "Pexels licence (free to use, no attribution required)",
+  "page": "https://www.pexels.com/video/8348780/",
+  "file": "https://videos.pexels.com/video-files/8348780/8348780-uhd_4096_2160_25fps.mp4",
+  "title": "A woman walks gracefully in a plant-filled, minimalist room (walking away toward windows)",
+  "resolution": "4096x2160",
+  "lighting": "soft indoor daylight",
+  "lighting_checked_by": "looked at by eye from a 3-frame contact sheet"
+ },
+ "pexels_5379136": {
+  "source": "Pexels",
+  "licence": "Pexels licence (free to use, no attribution required)",
+  "page": "https://www.pexels.com/video/5379136/",
+  "file": "https://videos.pexels.com/video-files/5379136/5379136-uhd_4096_2160_25fps.mp4",
+  "title": "A woman in a bridal gown walks in a hotel interior (toward camera, carpet)",
+  "resolution": "4096x2160",
+  "lighting": "soft indoor daylight",
+  "lighting_checked_by": "looked at by eye from a 3-frame contact sheet"
+ },
+ "pexels_6317860": {
+  "source": "Pexels",
+  "licence": "Pexels licence (free to use, no attribution required)",
+  "page": "https://www.pexels.com/video/6317860/",
+  "file": "https://videos.pexels.com/video-files/6317860/6317860-uhd_4096_2160_25fps.mp4",
+  "title": "A woman walks through an arched hallway",
+  "resolution": "4096x2160",
+  "lighting": "soft indoor daylight",
+  "lighting_checked_by": "looked at by eye from a 3-frame contact sheet"
+ },
+ "pexels_8381606": {
+  "source": "Pexels",
+  "licence": "Pexels licence (free to use, no attribution required)",
+  "page": "https://www.pexels.com/video/8381606/",
+  "file": "https://videos.pexels.com/video-files/8381606/8381606-uhd_3840_2160_25fps.mp4",
+  "title": "Back view of woman walking down a hospital hallway",
+  "resolution": "3840x2160",
+  "lighting": "soft indoor daylight",
+  "lighting_checked_by": "looked at by eye from a 3-frame contact sheet"
  }
 }
