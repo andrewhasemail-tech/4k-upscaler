@@ -51,8 +51,8 @@ def contact_sheet(ctx, results, masks, pn, rn, path, S=260):
         st = r['status']; x = 10
         d.text((x, y + S + 4), f"{n}: {r['overall']:.0f}/100  {r['verdict']}", fill=(255, 255, 255), font=f)
         x = 300
-        for k, lab in [('colour_dE00', 'colour'), ('detail_ratio_log2', 'detail'), ('scale_ratio_log2', 'scale'),
-                       ('grain_dir_deg', 'grain'), ('dists', 'DISTS'), ('highlight_peak_log2', 'gloss'),
+        for k, lab in [('colour_dE00', 'colour'), ('visible_texture_log2', 'grain'), ('detail_ratio_log2', 'detail'), ('scale_ratio_log2', 'scale'),
+                       ('grain_dir_deg', 'grain dir'), ('dists', 'DISTS'), ('highlight_peak_log2', 'gloss'),
                        ('light_dir_deg', 'light dir'), ('falloff_diff', 'falloff'), ('contact_shadow_diff', 'shadow'),
                        ('silhouette_iou', 'outline')]:
             if k in st:
@@ -63,8 +63,8 @@ def contact_sheet(ctx, results, masks, pn, rn, path, S=260):
 
 def write_report(out, path):
     L = ['# Photo match scores', '',
-         '| Object | Overall | Verdict | Colour dE00 | Detail x | Scale x | Grain off | DISTS | Gloss peak | Light dir off | Falloff | Contact shadow | Outline IoU |',
-         '|---|---|---|---|---|---|---|---|---|---|---|---|---|']
+         '| Object | Overall | Verdict | Colour dE00 | Visible texture x | Detail x | Scale x | Grain off | DISTS | Gloss peak | Light dir off | Falloff | Contact shadow | Outline IoU |',
+         '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|']
     for n, r in out['objects'].items():
         if 'error' in r:
             L.append(f'| {n} | - | {r["error"]} |' + ' |' * 10); continue
@@ -72,7 +72,7 @@ def write_report(out, path):
         def c(k, v):
             return '' if k not in s else f"{v} {'✅' if s[k]=='pass' else '⚠️' if s[k]=='close' else '❌'}"
         L.append(f"| {n} | {r['overall']:.0f} | {r['verdict']} | {c('colour_dE00', r['colour_dE00'])} | "
-                 f"{c('detail_ratio_log2', r['detail_ratio'])} | {c('scale_ratio_log2', r['scale_ratio'])} | "
+                 f"{c('visible_texture_log2', r.get('visible_texture_ratio'))} | {c('detail_ratio_log2', r['detail_ratio'])} | {c('scale_ratio_log2', r['scale_ratio'])} | "
                  f"{c('grain_dir_deg', r.get('grain_dir_deg'))} | {c('dists', r.get('dists'))} | "
                  f"{c('highlight_peak_log2', str(r['render_highlight_peak'])+' vs '+str(r['photo_highlight_peak']))} | "
                  f"{c('light_dir_deg', r.get('light_dir_deg'))} | {c('falloff_diff', r.get('falloff_diff'))} | "

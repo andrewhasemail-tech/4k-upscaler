@@ -72,7 +72,8 @@ THRESH = {
     'colour_spread_dE':   (3.0, 6.0),     # distribution distance (Lab, 1D Wasserstein, averaged)
     'detail_ratio_log2':  (0.35, 0.8),    # |log2(render detail / photo detail)|  (0.35 = x1.27)
     'scale_ratio_log2':   (0.3, 0.7),     # |log2(render texture scale / photo texture scale)|
-    'band_profile_L1':    (0.25, 0.45),   # how the detail is spread over fine..coarse bands
+    'band_profile_L1':    (0.25, 0.45),
+    'visible_texture_log2': (0.35, 0.8),  # worst |log2| energy ratio over the 1.4-5.6 px bands (calibration: <= 0.25)   # how the detail is spread over fine..coarse bands
     'grain_dir_deg':      (15, 35),       # dominant grain direction difference (only if both are directional)
     'dists':              (0.22, 0.32),   # DISTS on masked crops
     'highlight_frac_diff':(0.02, 0.06),   # |share of surface in highlights| difference
@@ -214,7 +215,7 @@ def texture_stats(L, mask, scale=1.0):
     ang = 0.5 * math.degrees(math.atan2(2 * J12, J11 - J22))  # dominant gradient direction
     coh = math.sqrt((J11 - J22) ** 2 + 4 * J12 ** 2) / max(J11 + J22, 1e-9)
     grain = (ang + 90) % 180  # grain runs perpendicular to the gradient
-    return {'detail': float(detail), 'bands': prof.tolist(), 'centroid_log2px': centroid,
+    return {'detail': float(detail), 'bands': prof.tolist(), 'bands_abs': bands.tolist(), 'centroid_log2px': centroid,
             'grain_deg': grain, 'coherence': float(coh), 'hp': hp, 'mask': m}
 
 def texture_metrics(p_lin, r_lin, pm, rm, scale=1.0):
@@ -223,11 +224,19 @@ def texture_metrics(p_lin, r_lin, pm, rm, scale=1.0):
     dr = math.log2(tr['detail'] / max(tp['detail'], 1e-6))
     sr = tr['centroid_log2px'] - tp['centroid_log2px']
     l1 = float(np.abs(np.array(tp['bands']) - np.array(tr['bands'])).sum())
+    # visible-texture bands (about 1.4-5.6 px at scoring size): the finest band is mostly sensor/JPEG
+    # noise and the coarsest is mostly shading, so judge "how textured does it look" on the middle ones
+    bp, br = np.array(tp['bands_abs'][1:4]), np.array(tr['bands_abs'][1:4])
+    bl = np.log2(np.maximum(br, 1e-6) / np.maximum(bp, 1e-6))
+    mid = float(bl[np.argmax(np.abs(bl))])
     gd = None
     if tp['coherence'] > 0.45 and tr['coherence'] > 0.45:
         gd = abs((tr['grain_deg'] - tp['grain_deg'] + 90) % 180 - 90)
     notes = []
-    if abs(dr) > THRESH['detail_ratio_log2'][0]:
+    if abs(mid) > THRESH['visible_texture_log2'][0]:
+        notes.append(f"visible texture (1-6 px grain/blotches) x{2**mid:.2f} of the photo's: "
+                     + ('too much: smoother material, lower normal strength / texture contrast' if mid > 0 else 'too little: more grain, raise texture contrast / normal strength'))
+    elif abs(dr) > THRESH['detail_ratio_log2'][0]:
         notes.append(f"texture contrast x{2**dr:.2f} of the photo's ({'too strong: lower normal/bump strength or texture contrast' if dr > 0 else 'too flat: raise normal/bump strength or texture contrast'})")
     if abs(sr) > THRESH['scale_ratio_log2'][0]:
         notes.append(f"texture pattern {2**abs(sr):.2f}x too {'coarse: shrink the texture (raise UV tiling)' if sr > 0 else 'fine: enlarge the texture (lower UV tiling)'}")
@@ -238,6 +247,7 @@ def texture_metrics(p_lin, r_lin, pm, rm, scale=1.0):
         'detail_ratio': round(2 ** dr, 3), 'detail_ratio_log2': round(abs(dr), 3),
         'scale_ratio': round(2 ** sr, 3), 'scale_ratio_log2': round(abs(sr), 3),
         'band_profile_L1': round(l1, 3),
+        'visible_texture_ratio': round(2 ** mid, 3), 'visible_texture_log2': round(abs(mid), 3), '_mid_sign': mid,
         'photo_grain_deg': round(tp['grain_deg'], 1), 'render_grain_deg': round(tr['grain_deg'], 1),
         'photo_directional': round(tp['coherence'], 2), 'render_directional': round(tr['coherence'], 2),
         'grain_dir_deg': None if gd is None else round(gd, 1),
@@ -434,7 +444,7 @@ def score_object(photo_u8, render_u8, pm, rm, *, pn=None, rn=None, p_normals=Non
         res.update(silhouette_metrics(pm, rm))
     # statuses and overall
     groups = {'colour': ['colour_dE00', 'colour_spread_dE'],
-              'texture': ['detail_ratio_log2', 'scale_ratio_log2', 'band_profile_L1', 'grain_dir_deg', 'dists', 'blur_diff_px'],
+              'texture': ['visible_texture_log2', 'detail_ratio_log2', 'scale_ratio_log2', 'band_profile_L1', 'grain_dir_deg', 'dists', 'blur_diff_px'],
               'gloss': ['highlight_frac_diff', 'highlight_peak_log2'],
               'shading': ['light_dir_deg', 'shading_contrast_log2', 'falloff_diff', 'exposure_stops', 'white_balance_cast'],
               'shadow': ['contact_shadow_diff'], 'silhouette': ['silhouette_iou']}

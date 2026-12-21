@@ -41,9 +41,14 @@ def update(params, s):
             p['tile_xy'] = [float(v / s['scale_ratio']) for v in p['tile_xy']]
         else:
             p['tile_m'] = float(p.get('tile_m', 1.0) / s['scale_ratio'])  # pattern too coarse -> smaller tiles
-    if abs(math.log2(s['detail_ratio'])) > 0.15:
+    # texture strength: steer on the visible-texture bands when they disagree, else on overall detail
+    k = None
+    if s.get('visible_texture_log2', 0) > 0.2:
+        k = -s['_mid_sign']
+    elif abs(math.log2(s['detail_ratio'])) > 0.15:
         k = math.log2(1 / s['detail_ratio'])
-        p['contrast'] = float(np.clip(p.get('contrast', 0.0) + 0.25 * k, -0.3, 0.45))
+    if k is not None:
+        p['contrast'] = float(np.clip(p.get('contrast', 0.0) + 0.25 * k, -0.8, 0.45))
         p['normal_strength'] = float(np.clip(p.get('normal_strength', 0.6) * (1 / s['detail_ratio']) ** 0.5, 0.05, 3))
     if s['status'].get('highlight_peak_log2') in ('close', 'fail') or s['status'].get('highlight_frac_diff') in ('close', 'fail'):
         shiny = s['render_highlight_peak'] > s['photo_highlight_peak']
