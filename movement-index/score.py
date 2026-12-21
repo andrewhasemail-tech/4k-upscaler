@@ -122,7 +122,15 @@ def score(index, target, out_dir, frames_root, target_frames, k=12):
                 continue
             key = frame_key(fr, T)
             ds = np.array([dist(key, r[3]) for r in refs])
-            order = np.argsort(ds)[:k]
+            # at most 3 feet from any one clip, so one clip can't define the benchmark alone
+            order, per_clip = [], {}
+            for i in np.argsort(ds):
+                c_ = refs[i][0]['name']
+                if per_clip.get(c_, 0) < 3 and ds[i] < 50:
+                    order.append(i); per_clip[c_] = per_clip.get(c_, 0) + 1
+                if len(order) == k:
+                    break
+            order = np.array(order)
             m = [refs[i] for i in order]
             res = dict(frame=fr['file'], t=fr['t'], planted=ft.get('planted'), match_dist=round(float(ds[order].mean()), 2),
                        matched=[dict(clip=r[0]['name'], frame=r[1]['file'], dist=round(float(ds[i]), 2)) for r, i in zip(m, order)])

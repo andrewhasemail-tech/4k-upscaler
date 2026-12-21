@@ -63,6 +63,63 @@ def person_mask(img):
     return m2, (bx0, by0, bx1, by1)
 
 
+def recover_shoes(img, m, p):
+    """The cutout model often drops dark shoes on a dark floor. Where pose puts a heel/toe below the mask,
+    re-cut that foot with GrabCut seeded by the landmarks (ankle->heel->toe line = shoe, far box edge = floor)."""
+    if p is None:
+        return m
+    im = p[0]; H, W = m.shape
+    m = m.copy()
+    for an, he, toe in ((27, 29, 31), (28, 30, 32)):
+        if min(im[an, 2], im[he, 2], im[toe, 2]) < 0.5:
+            continue
+        P = im[[an, he, toe], :2]
+        fl = float(np.linalg.norm(P[1] - P[2]))  # heel-toe length in px
+        if fl < 12:
+            continue
+        hx, hy = int(P[1, 0]), int(P[1, 1]); tx, ty = int(P[2, 0]), int(P[2, 1])
+        if hy >= H or ty >= H or hx < 0 or tx < 0 or hx >= W or tx >= W:
+            continue
+        if m[min(hy, H - 1), hx] > 128 and m[min(ty, H - 1), tx] > 128:
+            continue  # shoe already in the mask
+        pad = int(0.6 * fl)
+        x0, x1 = max(0, int(P[:, 0].min()) - pad), min(W, int(P[:, 0].max()) + pad)
+        y0, y1 = max(0, int(P[:, 1].min()) - pad), min(H, int(P[:, 1].max()) + pad)
+        crop = img[y0:y1, x0:x1]
+        gm = np.full(crop.shape[:2], cv2.GC_PR_BGD, np.uint8)
+        gm[m[y0:y1, x0:x1] > 128] = cv2.GC_PR_FGD
+        line = np.zeros(crop.shape[:2], np.uint8)
+        pts = (P - [x0, y0]).astype(int)
+        # shrink the seed line toward the shoe's middle so it does not reach the floor at the sole
+        mid = pts.mean(0)
+        seed = ((pts - mid) * 0.7 + mid).astype(int)
+        cv2.polylines(line, [seed.reshape(-1, 1, 2)], False, 1, max(2, int(0.05 * fl)))
+        gm[line > 0] = cv2.GC_FGD
+        b = max(2, int(0.05 * fl)); gm[:b] = cv2.GC_BGD; gm[-b:] = cv2.GC_BGD; gm[:, :b] = cv2.GC_BGD; gm[:, -b:] = cv2.GC_BGD
+        try:
+            cv2.grabCut(crop, gm, None, np.zeros((1, 65)), np.zeros((1, 65)), 4, cv2.GC_INIT_WITH_MASK)
+        except cv2.error:
+            continue
+        fg = ((gm == cv2.GC_FGD) | (gm == cv2.GC_PR_FGD)).astype(np.uint8)
+        n, lab, st, _ = cv2.connectedComponentsWithStats(fg)
+        keep = set(lab[line > 0].ravel()) - {0}
+        fg = np.isin(lab, list(keep))
+        m[y0:y1, x0:x1] = np.maximum(m[y0:y1, x0:x1], (fg * 255).astype(np.uint8))
+        # dark shoe on a lighter floor: pixels far darker than the floor (a contact shadow is never this dark
+        # in soft light) that touch the leg/shoe mask are shoe
+        Lc = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB)[:, :, 0]
+        mc = m[y0:y1, x0:x1] > 128
+        if (~mc).sum() > 50:
+            fl_L = float(np.median(Lc[~mc]))
+            dark = (Lc < 0.4 * fl_L).astype(np.uint8)
+            dark = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+            n, lab = cv2.connectedComponents(dark | mc.astype(np.uint8))
+            keep = set(lab[mc].ravel()) - {0}
+            add = np.isin(lab, list(keep)) & (dark > 0)
+            m[y0:y1, x0:x1][add] = 255
+    return m
+
+
 def pose(img):
     H, W = img.shape[:2]
     s = 1280 / max(H, W)
@@ -363,6 +420,7 @@ for i, f in enumerate(files):
     img = cv2.imread(f)
     m, box = person_mask(img)
     p = pose(img)
+    m = recover_shoes(img, m, p)
     rec = dict(i=i, file=os.path.basename(f), t=round(i / A.fps, 3), size=[img.shape[1], img.shape[0]])
     ys, xs = np.nonzero(m > 128)
     rec['person'] = None if len(ys) < 500 else dict(top=int(ys.min()), bottom=int(ys.max()), left=int(xs.min()), right=int(xs.max()),
