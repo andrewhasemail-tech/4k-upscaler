@@ -26,7 +26,7 @@ def frame_key(fr, clip):
     return dict(facing=b.get('facing_deg', clip['summary'].get('facing_deg_median')),
                 pitch=cam.get('pitch_down_deg'), cam_h=cam.get('height_in_foot_lengths'),
                 stride=b.get('stride'), framing=b.get('framing', clip['summary'].get('framing')),
-                light=(clip.get('source') or {}).get('lighting') or clip['summary'].get('lighting'))
+                light=clip.get('scene') or (clip.get('source_info') or {}).get('lighting') or clip['summary'].get('lighting'))
 
 
 def build_index(desc_dir, out):
@@ -107,7 +107,7 @@ def score(index, target, out_dir, frames_root, target_frames, k=12):
     from foot_viz import foot_tile
     os.makedirs(out_dir, exist_ok=True)
     idx = json.load(open(index)); T = json.load(open(target))
-    T.setdefault('source', {'lighting': 'soft indoor daylight'})  # the bedroom render is lit by window daylight
+    T.setdefault('scene', 'soft indoor daylight')  # the bedroom render is lit by window daylight
     # target lighting is unknown a priori: use the room's light (soft window daylight) if the summary says nothing
     refs = []
     for c in idx['clips']:
