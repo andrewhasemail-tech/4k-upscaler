@@ -70,9 +70,8 @@ What the checker caught, and what changed because of it:
    area against the object's own median, and the matte/shiny advice follows one rule.
 4. Exposure was cancelled before scoring and so never showed. It is now its own scored metric.
 
-Still open (the checker and the numbers disagree): on the walls the scorer says "too flat" while the
-checker sees stucco grain the photo doesn't have. The photo walls do carry a fine AI mottling at a
-different scale, so this needs a person's eye on `after_sheet.jpg` before trusting either.
+Settled by Andrew: the wall grain in the after render is fine. The walls are accepted as they are,
+so treat the scorer's remaining "too flat" note on walls at this level as within tolerance.
 
 ## Agent workflow
 1. Baseline: `render_passes.py` (photo camera) + `bench_scene.py` -> sheet and fixes for every object.
