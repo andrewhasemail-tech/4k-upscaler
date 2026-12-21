@@ -39,7 +39,9 @@ def build_index(desc_dir, out):
         d['source'] = src.get(d['name'])
         d['desc_file'] = os.path.basename(f)
         clips.append(d)
-    idx = dict(clips=[dict(name=c['name'], source=c['source'], summary=c['summary'], n_frames=c['n_frames'],
+    idx = dict(clips=[dict(id=c['name'], kind='video', category='person_' + (c['summary'].get('action') or 'unknown').split(' ')[0],
+                           scene=(c['source'] or {}).get('lighting'), licence=(c['source'] or {}).get('licence'),
+                           name=c['name'], source=c['source'], summary=c['summary'], n_frames=c['n_frames'],
                            tags=tags(c), frames=c['frames']) for c in clips])
     json.dump(idx, open(out, 'w'), indent=1)
     for c in idx['clips']:
