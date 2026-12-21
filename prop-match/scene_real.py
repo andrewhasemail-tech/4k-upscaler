@@ -4,8 +4,9 @@ Andrew's rule: viewers don't notice exact dimensions or a chair a few centimetre
 objects that appear or vanish, things out of proportion, and artifacts (jaggies, pixelation, smears).
 So this score ignores exact placement and judges:
   presence     every photo object exists in the render, and the render has nothing the photo lacks
-  proportion   each object's apparent size and width/height ratio within a generous tolerance
-               (log2 ratio: 0.35 = ~27% off still passes, 0.8 = ~75% off fails). Position is ignored.
+  proportion   ratios, not measurements: each object's size relative to the rest of the room (its size
+               ratio render/photo divided by the room's median ratio, so a uniformly scaled room is fine)
+               and its own width/height ratio, within a generous tolerance. Position is ignored.
   look         per-object colour / texture / gloss / shading from bench_scene, with the silhouette
                (exact outline overlap) group removed
   artifacts    still-image jaggies on hard edges (window bars, frames) and blockiness, vs the photo
@@ -129,7 +130,7 @@ def realism(cfg_path, scores_path, missing=(), extra_frac=0.0):
         if spec.get('outline', True):            # proportion only for real objects, not walls/floor
             s, a = proportion(pmk, rmk)
             o.update(size_log2=round(s, 3), aspect_log2=round(a, 3))
-            props.append((pmk.sum(), abs(s) + 0.5 * abs(a)))
+            props.append((name, pmk.sum(), s, a))
         r = sc.get(name, {})
         gs = {k: v for k, v in r.get('group_scores', {}).items() if k != 'silhouette'}
         if gs:
@@ -138,7 +139,19 @@ def realism(cfg_path, scores_path, missing=(), extra_frac=0.0):
             looks.append((pmk.sum(), o['look']))
         per_obj[name] = o
     res['missing_frac'] = round(float(miss.mean()) + extra_frac, 4)
-    res['proportion_log2'] = round(float(np.average([p for _, p in props], weights=[w for w, _ in props])), 3) if props else 0.0
+    if props:
+        w = np.sqrt([p[1] for p in props]); sz = np.array([p[2] for p in props])
+        order = np.argsort(sz); cw = np.cumsum(w[order]); room = float(sz[order][np.searchsorted(cw, cw[-1] / 2)])
+        dev = []
+        for (name, _, s_, a_) in props:
+            rel = s_ - room; per_obj[name]['ratio_to_room_log2'] = round(rel, 3)
+            per_obj[name]['ratio_note'] = (f"{2 ** rel:.2f}x its size relative to the room" if abs(rel) > 0.2 else 'in proportion')
+            dev.append(abs(rel) + 0.5 * abs(a_))
+        res['room_scale_log2'] = round(room, 3)
+        res['proportion_log2'] = round(float(np.average(dev, weights=w)), 3)
+        res['out_of_proportion'] = {n: per_obj[n]['ratio_note'] for n, *_ in props if abs(per_obj[n]['ratio_to_room_log2']) > 0.2}
+    else:
+        res['proportion_log2'] = 0.0
     res['look'] = round(float(np.average([l for _, l in looks], weights=[np.sqrt(w) for w, _ in looks])), 1) if looks else 95.0
     # artifacts (photo resized to the render size by Ctx)
     Lp, Lr = lum8(P), lum8(Rn)

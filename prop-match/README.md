@@ -154,7 +154,7 @@ Andrew's rule (21 Dec): viewers don't notice exact dimensions or a chair slightl
 objects that appear or vanish, things out of proportion, and artifacts. scene_score.py punishes every
 placement error, so the target score is now `scene_real.py`. It scores:
 - presence: photo objects missing from the render, plus `--extra` for render objects that the photo lacks
-- proportion: apparent size and width/height ratio, with a generous tolerance; position is ignored
+- proportion: ratios, not measurements. Each object's size relative to the rest of the room (render/photo size ratio divided by the room median) and its width/height ratio; position is ignored. Lists out-of-proportion objects (more than 15% off)
 - look: the per-object colour/texture/gloss/shading scores from bench_scene, without the outline-overlap group
 - artifacts: edge jaggies (staircasing along hard edges) and 8-px block grid, render vs photo
 - frame: colour dE and DISTS, both taking the best match within about 2.5% of the width (DISTS per tile, 4x6)
