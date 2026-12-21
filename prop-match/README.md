@@ -1,0 +1,85 @@
+# Photo match benchmark and per-object agent loop
+
+Answers "is this rendered object actually like the same object in the reference photo?" with numbers,
+side-by-side crops and concrete fixes, and runs a loop where one agent per object picks a texture,
+builds the material, renders it from the photo's camera, scores it and corrects it, with an
+independent checker agent at the end.
+
+## Files
+| File | What it does |
+|---|---|
+| `photomatch.py` | The scorer for one object (colour, texture, gloss, shading, contact shadow, outline, exposure) and the lighting-across-objects check |
+| `bench_scene.py` | Scores every object of a room render against the photo; writes `scores.json`, `report.md`, `sheet.jpg` |
+| `score_pair.py` | One object, any two images (render can come from a different camera); masks from SAM boxes or PNGs |
+| `sam_masks.py` | Cuts objects out of the photo from boxes (SAM ViT-L) |
+| `blender_material.py` | Applies box-mapped PBR materials and renders from the scene camera (full frame or the object's region) |
+| `render_passes.py` | Beauty + object-id + world-normal maps from the photo camera (masks and normals for the render) |
+| `object_loop.py` | The per-object loop: candidates x correction rounds, keeps the best, writes Unreal-ready values |
+| `polyhaven.py` | Search and download CC0 texture sets (Poly Haven) |
+| `OBJECT_AGENT.md`, `CHECKER_AGENT.md` | Briefs for the object agents and the checker agent |
+
+Setup: `pip install bpy==5.3.1 torch torchvision piq transformers OpenEXR scikit-image opencv-python-headless`.
+In the cloud sessions set `HF_HUB_DISABLE_XET=1`; DISTS loads VGG16 from the Hugging Face copy when
+download.pytorch.org is blocked.
+
+## What is measured (per object)
+Before colour is compared, the render's exposure and white balance are matched to the photo on a
+neutral surface (the ceiling). The size of that correction is itself scored (`exposure_stops`,
+`white_balance_cast`), so an over-exposed render is reported as a lighting problem, not hidden.
+
+| Group | Metric | Pass / close |
+|---|---|---|
+| Colour | median CIEDE2000 (dE00), colour distribution distance | 3 / 6 |
+| Texture | detail contrast ratio (shading removed), texture scale ratio, band profile, grain direction, DISTS | x1.27 / x1.74, x1.23 / x1.62, ..., 15 / 35 deg, 0.22 / 0.32 |
+| Gloss | share of the object in highlights (>1.6x its median), highlight peak | 0.02 / 0.06, x1.27 |
+| Shading | light direction from normals (1st-order SH fit), shading contrast, brightness falloff across the object, exposure, colour cast | 25 / 45 deg, ..., 0.25 / 0.6 stops |
+| Shadow | contact shadow depth on the floor next to the object | 0.06 / 0.15 |
+| Outline | 1 - IoU of the masks (same camera only) | 0.10 / 0.25 |
+
+Overall 0-100 = weighted mean (colour 30, texture 30, shading 15, gloss 10, outline 10, shadow 5);
+each metric scores 70 at its pass mark. Verdict "match" = no fails and at most two "close".
+
+**Lighting across objects** (`lighting_across_objects` in scores.json): each object's brightness
+relative to the rest of the room (photo vs render, in L units), the key-light direction averaged over
+objects with curved surfaces (photo vs render, fail over 30 deg), falloff and contact shadows. This
+uses the known camera and geometry: normals come from the render made from the photo's camera.
+
+**Calibration.** The pass marks were checked on two AI renders of the same room (furnished vs empty
+photo): the walls score 90-95 "match" there, so a render that scores like that is as close as the
+same material drawn twice. The floor scores 60 there because the AI really redrew it.
+
+## Demo: the Blender twin of the Unreal room
+`/mnt/project-files/upscale4k/prop-match/demo_room/`. Object agents re-did the floor and the walls
+from Poly Haven candidates; a checker agent then re-scored the room independently.
+
+| Object | Before | After | Notes |
+|---|---|---|---|
+| Back wall | 48 | 70 | colour now dE 0.8 (was 12.5); painted_plaster_wall, smooth |
+| Right wall | 48 | 64 | colour dE 2.9 (was 7.9) |
+| Left wall | 50 | 50 | colour better (dE 4.0 vs 8.9), texture scale/detail worse |
+| Floor | 48 | 42 | laminate_floor_02; colour fine, but too smooth (detail x0.25) and too glossy: still open |
+| Bed (not touched) | 45 | 50 | moved only because the room's light changed |
+| Whole render | | | over-exposed 0.78 stops, warm cast; key light 32 deg off the photo's |
+
+What the checker caught, and what changed because of it:
+1. The first loop made colour worse after round 1: the texture-scale correction ran backwards and the
+   contrast step was too big (found by the floor agent). Fixed.
+2. Shading at the edges of wall masks (trim, pillar sides) counted as texture. Masks are now eroded
+   by 2.5% of the object size before measuring texture.
+3. The gloss check read a broad, smeared floor reflection as "too matte". It now measures highlight
+   area against the object's own median, and the matte/shiny advice follows one rule.
+4. Exposure was cancelled before scoring and so never showed. It is now its own scored metric.
+
+Still open (the checker and the numbers disagree): on the walls the scorer says "too flat" while the
+checker sees stucco grain the photo doesn't have. The photo walls do carry a fine AI mottling at a
+different scale, so this needs a person's eye on `after_sheet.jpg` before trusting either.
+
+## Agent workflow
+1. Baseline: `render_passes.py` (photo camera) + `bench_scene.py` -> sheet and fixes for every object.
+2. One object agent per object (`OBJECT_AGENT.md`): describe the material from the photo crop, pick
+   3-4 Poly Haven candidates, `object_loop.py` (about 20 s per round, region-only render), look at
+   `best_sheet.jpg`, hand back `best.json` (includes Unreal values: tiling, tint, roughness multiplier,
+   normal intensity, rotation).
+3. A lighting agent owns lights and exposure (fixes marked "lighting", key light, exposure, falloff).
+4. A checker agent (`CHECKER_AGENT.md`) re-runs the benchmark on the full render, compares by eye,
+   and sends each problem back to the right agent.
