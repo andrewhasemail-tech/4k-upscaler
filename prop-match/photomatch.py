@@ -74,7 +74,8 @@ THRESH = {
     'scale_ratio_log2':   (0.3, 0.7),     # |log2(render texture scale / photo texture scale)|
     'band_profile_L1':    (0.25, 0.45),
     'visible_texture_log2': (0.35, 0.8),  # worst |log2| energy ratio over the 1.4-5.6 px bands (calibration: <= 0.25)   # how the detail is spread over fine..coarse bands
-    'grain_dir_deg':      (15, 35),       # dominant grain direction difference (only if both are directional)
+    'grain_dir_deg':      (15, 35),
+    'orientation_dist':   (0.2, 0.35),    # 0.5*L1 between local line-orientation histograms       # dominant grain direction difference (only if both are directional)
     'dists':              (0.22, 0.32),   # DISTS on masked crops
     'highlight_frac_diff':(0.02, 0.06),   # |share of surface in highlights| difference
     'highlight_peak_log2':(0.35, 0.8),    # highlight brightness / median brightness, log2 ratio diff
@@ -215,7 +216,17 @@ def texture_stats(L, mask, scale=1.0):
     ang = 0.5 * math.degrees(math.atan2(2 * J12, J11 - J22))  # dominant gradient direction
     coh = math.sqrt((J11 - J22) ** 2 + 4 * J12 ** 2) / max(J11 + J22, 1e-9)
     grain = (ang + 90) % 180  # grain runs perpendicular to the gradient
-    return {'detail': float(detail), 'bands': prof.tolist(), 'bands_abs': bands.tolist(), 'centroid_log2px': centroid,
+    # local orientation histogram (seams / planks / grain), weighted by local structure strength.
+    # Unlike one averaged angle, it keeps the spread: front-to-back planks in perspective fan out
+    # around vertical, sideways planks all sit near horizontal.
+    j11 = ndi.gaussian_filter(gx * gx, 2); j22 = ndi.gaussian_filter(gy * gy, 2); j12 = ndi.gaussian_filter(gx * gy, 2)
+    tr_ = j11 + j22; lc = np.sqrt((j11 - j22) ** 2 + 4 * j12 ** 2) / np.maximum(tr_, 1e-12)
+    th = (0.5 * np.degrees(np.arctan2(2 * j12, j11 - j22)) + 90) % 180     # line direction, 0 = horizontal
+    sel = inner & (lc > 0.4)
+    w = (np.sqrt(tr_) * lc)[sel]
+    ohist = np.histogram(th[sel], bins=12, range=(0, 180), weights=w)[0]
+    ohist = (ohist / ohist.sum()).tolist() if ohist.sum() > 0 and sel.sum() > 0.05 * inner.sum() else None
+    return {'detail': float(detail), 'bands': prof.tolist(), 'bands_abs': bands.tolist(), 'orient_hist': ohist, 'centroid_log2px': centroid,
             'grain_deg': grain, 'coherence': float(coh), 'hp': hp, 'mask': m}
 
 def texture_metrics(p_lin, r_lin, pm, rm, scale=1.0):
@@ -229,6 +240,9 @@ def texture_metrics(p_lin, r_lin, pm, rm, scale=1.0):
     bp, br = np.array(tp['bands_abs'][1:4]), np.array(tr['bands_abs'][1:4])
     bl = np.log2(np.maximum(br, 1e-6) / np.maximum(bp, 1e-6))
     mid = float(bl[np.argmax(np.abs(bl))])
+    od = None
+    if tp['orient_hist'] and tr['orient_hist']:
+        od = 0.5 * float(np.abs(np.array(tp['orient_hist']) - np.array(tr['orient_hist'])).sum())
     gd = None
     if tp['coherence'] > 0.45 and tr['coherence'] > 0.45:
         gd = abs((tr['grain_deg'] - tp['grain_deg'] + 90) % 180 - 90)
@@ -240,17 +254,24 @@ def texture_metrics(p_lin, r_lin, pm, rm, scale=1.0):
         notes.append(f"texture contrast x{2**dr:.2f} of the photo's ({'too strong: lower normal/bump strength or texture contrast' if dr > 0 else 'too flat: raise normal/bump strength or texture contrast'})")
     if abs(sr) > THRESH['scale_ratio_log2'][0]:
         notes.append(f"texture pattern {2**abs(sr):.2f}x too {'coarse: shrink the texture (raise UV tiling)' if sr > 0 else 'fine: enlarge the texture (lower UV tiling)'}")
-    if gd is not None and gd > THRESH['grain_dir_deg'][0]:
+    if od is not None and od > THRESH['orientation_dist'][0]:
+        hp_, hr_ = np.array(tp['orient_hist']), np.array(tr['orient_hist']); cen = np.arange(12) * 15 + 7.5
+        def frac_h(h): return float(h[(cen < 30) | (cen > 150)].sum())
+        notes.append(f"lines/planks run differently (orientation mismatch {od:.2f}; near-horizontal share photo {frac_h(hp_):.0%} vs render {frac_h(hr_):.0%}): rotate the texture 90 deg or fix its direction")
+    elif gd is not None and gd > THRESH['grain_dir_deg'][0]:
         notes.append(f"grain direction off by {gd:.0f} deg (photo {tp['grain_deg']:.0f}, render {tr['grain_deg']:.0f}): rotate the texture")
     return {
         'photo_detail': round(tp['detail'], 4), 'render_detail': round(tr['detail'], 4),
         'detail_ratio': round(2 ** dr, 3), 'detail_ratio_log2': round(abs(dr), 3),
         'scale_ratio': round(2 ** sr, 3), 'scale_ratio_log2': round(abs(sr), 3),
         'band_profile_L1': round(l1, 3),
+        'photo_visible_texture': round(float(np.mean(tp['bands_abs'][1:4])), 5), 'render_visible_texture': round(float(np.mean(tr['bands_abs'][1:4])), 5),
         'visible_texture_ratio': round(2 ** mid, 3), 'visible_texture_log2': round(abs(mid), 3), '_mid_sign': mid,
         'photo_grain_deg': round(tp['grain_deg'], 1), 'render_grain_deg': round(tr['grain_deg'], 1),
         'photo_directional': round(tp['coherence'], 2), 'render_directional': round(tr['coherence'], 2),
         'grain_dir_deg': None if gd is None else round(gd, 1),
+        'orientation_dist': None if od is None else round(od, 3),
+        'photo_orient_hist': tp['orient_hist'], 'render_orient_hist': tr['orient_hist'],
         'texture_note': '; '.join(notes) if notes else 'texture matches',
         '_hp': (tp['hp'], tp['mask'], tr['hp'], tr['mask']),
     }
@@ -444,7 +465,7 @@ def score_object(photo_u8, render_u8, pm, rm, *, pn=None, rn=None, p_normals=Non
         res.update(silhouette_metrics(pm, rm))
     # statuses and overall
     groups = {'colour': ['colour_dE00', 'colour_spread_dE'],
-              'texture': ['visible_texture_log2', 'detail_ratio_log2', 'scale_ratio_log2', 'band_profile_L1', 'grain_dir_deg', 'dists', 'blur_diff_px'],
+              'texture': ['visible_texture_log2', 'detail_ratio_log2', 'scale_ratio_log2', 'band_profile_L1', 'grain_dir_deg', 'orientation_dist', 'dists', 'blur_diff_px'],
               'gloss': ['highlight_frac_diff', 'highlight_peak_log2'],
               'shading': ['light_dir_deg', 'shading_contrast_log2', 'falloff_diff', 'exposure_stops', 'white_balance_cast'],
               'shadow': ['contact_shadow_diff'], 'silhouette': ['silhouette_iou']}

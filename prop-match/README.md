@@ -97,6 +97,27 @@ so treat the scorer's remaining "too flat" note on walls at this level as within
 Checker round 2 found two things the benchmark does not yet score: the windows (black after the
 exposure drop; in the photo they are the brightest thing) and plank seams / warped texture on the floor.
 
+## Round 3-4: what Andrew saw, now measured
+- **Visible texture** (`visible_texture_log2`): energy in the 1.4-5.6 px bands only. The finest band is
+  mostly noise and the coarsest mostly shading, which is why the overall "detail" number said the walls
+  were fine while they looked grainy. Round 2 walls: 2.1-2.5x the photo's visible texture (fail); the
+  furnished-vs-empty calibration: 0.86-1.21 (pass).
+- **Plank / line direction** (`orientation_dist`): compares histograms of local line directions instead of
+  one averaged angle. Front-to-back planks in perspective fan out around vertical; sideways planks sit near
+  horizontal. Round 2-3 floor: 0.70 (fail, planks had turned sideways); round 4: 0.25-0.26.
+- **Approved baselines** (`baseline.py`): `approve` a render; `check` a later round against it per object
+  with the same metrics, listing which objects were meant to change. Anything else that moved is flagged
+  as a regression (e.g. the bed's colour shifted 4 dE00 from the walls' bounce light).
+- **Windows**: `sky_camera_strength` in `blender_lighting.py` makes the view through the windows bright
+  without re-lighting the room; windows are now a scored object (28 -> 49; still about 22 L darker than the
+  photo's blown-out windows).
+- **Real-photo ranges** (`real_ranges.py`, `ranges.json`): 867 measured regions from ADE20K real room
+  photos (81 wood floors, 129 carpets, 302 walls, 201 ceilings, 154 beds); p10-p90 per material.
+  `real_ranges.py check ranges.json scores.json` puts both the reference photo and the render in range.
+  Finding: our floor is smoother and less glossy than real wood floors (detail 0.046 vs 0.10-0.41,
+  highlight peak 1.7 vs 1.8-16); our walls and the AI reference photo's walls are both smoother than
+  most real walls. Caveat: ADE20K photos are lower resolution and JPEG, which adds fine noise.
+
 ## Agent workflow
 1. Baseline: `render_passes.py` (photo camera) + `bench_scene.py` -> sheet and fixes for every object.
 2. One object agent per object (`OBJECT_AGENT.md`): describe the material from the photo crop, pick
