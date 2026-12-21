@@ -118,6 +118,21 @@ exposure drop; in the photo they are the brightest thing) and plank seams / warp
   highlight peak 1.7 vs 1.8-16); our walls and the AI reference photo's walls are both smoother than
   most real walls. Caveat: ADE20K photos are lower resolution and JPEG, which adds fine noise.
 
+## Whole-picture check (why per-object scores in the 70s still looked fake)
+`scene_score.py`: share of the photo covered by objects missing from the render, whole-frame DISTS, and
+whole-frame colour, calibrated so a re-saved copy of the photo scores 92 and the AI's empty-room
+version of the same room scores 38. Round 4: **33, "does not look like the photo"** (the original
+Blender twin: 9). Per-object scores only judge what is in both images, so they can't see this.
+`where_different.py` draws where the frames differ most (DISTS per tile).
+What makes round 4 unlike the photo, biggest first:
+1. 24% of the photo is missing from the render: closet 10.7%, rug 7.1%, armchair, nightstand, desk,
+   office chair, drawer unit, side table, three lamps.
+2. Room shell differs even from the AI's empty-room photo: no closet wall on the left (worst tiles,
+   0.39-0.41), no pillar between the windows, windows are a different style (photo: slim white
+   double-hung with blinds; render: chunky grid with heavy trim).
+3. The bed is a different design and colour (worst single tile, 0.55).
+4. Floor: soft, few dark seams; real wood floors measure 2x more texture.
+
 ## Agent workflow
 1. Baseline: `render_passes.py` (photo camera) + `bench_scene.py` -> sheet and fixes for every object.
 2. One object agent per object (`OBJECT_AGENT.md`): describe the material from the photo crop, pick
