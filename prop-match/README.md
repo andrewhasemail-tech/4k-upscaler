@@ -73,6 +73,30 @@ What the checker caught, and what changed because of it:
 Settled by Andrew: the wall grain in the after render is fine. The walls are accepted as they are,
 so treat the scorer's remaining "too flat" note on walls at this level as within tolerance.
 
+## Round 2: lighting agent, floor from the photo, blur check
+- `blender_lighting.py` + `LIGHTING_AGENT.md`: a lighting agent changed exposure, light colour,
+  window/sun/sky strength and aim over 11 rounds. Exposure and colour cast now pass (render was too cool,
+  not too warm) and the key light is 20 deg off the photo's (was 32-33).
+- Bug found by the floor agent and fixed: `blender_material.py` mapped textures in object space, so tile
+  sizes were multiplied by each object's scale (the floor cube is scaled 5.6 x 7.0). Mapping is now in
+  world space and tile sizes are real metres. Earlier wall/floor `best.json` files used object units.
+- Floor now uses the texture rectified from the photo (`unreal/tex/photo_floor_albedo.jpg` in bed-loop,
+  2 mm/px, so `tile_xy` [2.048, 4.096] m), sharpened: colour dE 1.7, scale x0.97 (both pass).
+- Blur / bokeh: `blur_sigma` estimates edge blur per object (re-blur method; checked by blurring the
+  photo by 1-4 px, read back as 0.9-3.8 px). If the photo is softer than the render by > 0.6 px it is
+  reported as intentional defocus ("add matching depth of field") and texture is compared against an
+  equally blurred render, so bokeh is not scored as "texture too flat". The reference photo is sharp
+  everywhere (0.4-0.7 px), so it changes nothing for this room yet.
+
+| Object | Round 1 | Round 2 |
+|---|---|---|
+| Floor | 42 | 62 (colour and scale pass; contrast x0.49, seams soft, swirl at bottom right) |
+| Back / left / right wall | 70 / 50 / 64 | 76 / 69 / 73 (each about 5 L too dark) |
+| Bed (other thread's) | 50 | 48 (10 L too dark, too yellow: material) |
+
+Checker round 2 found two things the benchmark does not yet score: the windows (black after the
+exposure drop; in the photo they are the brightest thing) and plank seams / warped texture on the floor.
+
 ## Agent workflow
 1. Baseline: `render_passes.py` (photo camera) + `bench_scene.py` -> sheet and fixes for every object.
 2. One object agent per object (`OBJECT_AGENT.md`): describe the material from the photo crop, pick

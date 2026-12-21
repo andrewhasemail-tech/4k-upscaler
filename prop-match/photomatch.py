@@ -82,6 +82,7 @@ THRESH = {
     'falloff_diff':       (0.3, 0.6),     # brightness falloff across the object (fraction per object size)
     'contact_shadow_diff':(0.06, 0.15),   # floor brightness ratio next to object vs farther away
     'silhouette_iou':     (0.10, 0.25),   # 1 - IoU
+    'blur_diff_px':       (0.6, 1.2),     # edge blur difference (defocus / softness), px at scoring size
     'exposure_stops':     (0.25, 0.6),    # |overall exposure offset| on the neutral surface, in stops
     'white_balance_cast': (0.05, 0.12),   # max |log2| spread between R,G,B gains
 }
@@ -131,6 +132,46 @@ def colour_metrics(p_lin, r_lin, pm, rm):
         'albedo_multiplier_rgb': [round(float(x), 3) for x in corr],
         'colour_note': ('render is ' + ', '.join(words)) if words else 'colour matches',
     }
+
+# ---------- focus / bokeh ----------
+def blur_sigma(L, mask):
+    """Estimate defocus blur (Gaussian sigma, px) at the object's strong edges by the re-blur method:
+    blurring an already-blurred edge changes its gradient less. For an edge blurred by s, re-blurred
+    by s0: ratio = |grad| / |grad reblurred| = sqrt(s^2 + s0^2) / s  ->  s = s0 / sqrt(ratio^2 - 1).
+    Returns median over strong edge pixels inside the mask (None if too few edges)."""
+    s0 = 1.5
+    inner = binary_erosion(mask, disk(2)) if mask.sum() > 2000 else mask
+    logL = np.log(np.maximum(L, 1e-4))
+    g1 = np.hypot(ndi.sobel(logL, 0), ndi.sobel(logL, 1))
+    b = ndi.gaussian_filter(logL, s0)
+    g2 = np.hypot(ndi.sobel(b, 0), ndi.sobel(b, 1))
+    # strong edges: local maxima of gradient, top 10% inside the object
+    v = g1[inner]
+    if v.size < 100: return None
+    thr = np.quantile(v, 0.9)
+    peak = (g1 == ndi.maximum_filter(g1, 3)) & (g1 > thr) & inner
+    if peak.sum() < 15: return None
+    ratio = g1[peak] / np.maximum(g2[peak], 1e-6)
+    ratio = ratio[ratio > 1.02]
+    if ratio.size < 10: return float("inf")
+    sig = s0 / np.sqrt(ratio ** 2 - 1)
+    return float(np.median(np.clip(sig, 0, 20)))
+
+def focus_metrics(p_lin, r_lin, pm, rm):
+    sp = blur_sigma(lum(p_lin), pm); sr = blur_sigma(lum(r_lin), rm)
+    out = {'photo_blur_px': None if sp is None else round(sp, 2), 'render_blur_px': None if sr is None else round(sr, 2)}
+    if sp is None or sr is None:
+        return out, 0.0
+    d = sp - sr
+    out['blur_diff_px'] = round(abs(d), 2)
+    extra = 0.0
+    if d > 0.6:
+        extra = math.sqrt(max(sp ** 2 - sr ** 2, 0))
+        out['focus_note'] = (f'photo is out of focus here (edge blur {sp:.1f} px vs render {sr:.1f} px): intentional depth of field / bokeh, '
+                             f'add matching DOF to the render; texture was compared after blurring the render by {extra:.1f} px')
+    elif d < -0.6:
+        out['focus_note'] = f'render is softer than the photo (edge blur {sr:.1f} vs {sp:.1f} px): reduce DOF / denoise blur / raise texture resolution'
+    return out, extra
 
 # ---------- texture ----------
 SIGMAS = [0.7, 1.4, 2.8, 5.6, 11.2]
@@ -362,7 +403,7 @@ def score_object(photo_u8, render_u8, pm, rm, *, pn=None, rn=None, p_normals=Non
         lg = np.log2(g); res['white_balance_cast'] = round(float(lg.max() - lg.min()), 3)
         if res['exposure_stops'] > THRESH['exposure_stops'][0] or res['white_balance_cast'] > THRESH['white_balance_cast'][0]:
             res['exposure_note'] = (f"whole render is {'over' if g.mean() < 1 else 'under'}exposed by {res['exposure_stops']:.2f} stops"
-                                    + (f", colour cast (gains R,G,B {g[0]:.2f},{g[1]:.2f},{g[2]:.2f})" if res['white_balance_cast'] > THRESH['white_balance_cast'][0] else '')
+                                    + (f", {'too cool/blue: warm the lights' if g[2] < g[0] else 'too warm/yellow: cool the lights'} (gains R,G,B {g[0]:.2f},{g[1]:.2f},{g[2]:.2f})" if res['white_balance_cast'] > THRESH['white_balance_cast'][0] else '')
                                     + ' on the neutral surface: fix exposure / light intensity, not materials')
         r_lin_n = r_lin * g
     else:
@@ -375,7 +416,12 @@ def score_object(photo_u8, render_u8, pm, rm, *, pn=None, rn=None, p_normals=Non
     if pn is not None:
         raw = colour_metrics(p_lin, r_lin, pmi, rmi)
         res['colour_dE00_before_exposure_match'] = raw['colour_dE00']
-    res.update(texture_metrics(p_lin, r_lin_n, pmi, rmi, scale))
+    fm, extra = focus_metrics(p_lin, r_lin_n, pmi, rmi)
+    res.update(fm)
+    r_tex = r_lin_n
+    if extra > 0:   # photo deliberately defocused here: compare texture against an equally blurred render
+        r_tex = np.dstack([ndi.gaussian_filter(r_lin_n[..., c], extra) for c in range(3)])
+    res.update(texture_metrics(p_lin, r_tex, pmi, rmi, scale))
     if use_dists:
         r_u8n = (lin_to_srgb(r_lin_n) * 255 + 0.5).astype(np.uint8)
         d = dists_score(photo_u8, r_u8n, pmi, rmi)
@@ -388,7 +434,7 @@ def score_object(photo_u8, render_u8, pm, rm, *, pn=None, rn=None, p_normals=Non
         res.update(silhouette_metrics(pm, rm))
     # statuses and overall
     groups = {'colour': ['colour_dE00', 'colour_spread_dE'],
-              'texture': ['detail_ratio_log2', 'scale_ratio_log2', 'band_profile_L1', 'grain_dir_deg', 'dists'],
+              'texture': ['detail_ratio_log2', 'scale_ratio_log2', 'band_profile_L1', 'grain_dir_deg', 'dists', 'blur_diff_px'],
               'gloss': ['highlight_frac_diff', 'highlight_peak_log2'],
               'shading': ['light_dir_deg', 'shading_contrast_log2', 'falloff_diff', 'exposure_stops', 'white_balance_cast'],
               'shadow': ['contact_shadow_diff'], 'silhouette': ['silhouette_iou']}
@@ -405,7 +451,7 @@ def score_object(photo_u8, render_u8, pm, rm, *, pn=None, rn=None, p_normals=Non
     res['overall'] = round(sum(WEIGHTS[g] * s for g, s in gs.items()) / wsum, 1) if wsum else None
     res['verdict'] = ('match' if all(v != 'fail' for v in st.values()) and sum(v == 'close' for v in st.values()) <= 2
                       else 'needs work')
-    res['fixes'] = [res[k] for k in ('exposure_note', 'colour_note', 'texture_note', 'gloss_note', 'shading_note', 'shadow_note')
+    res['fixes'] = [res[k] for k in ('exposure_note', 'focus_note', 'colour_note', 'texture_note', 'gloss_note', 'shading_note', 'shadow_note')
                     if k in res and not res[k].endswith('matches')]
     return res
 

@@ -37,7 +37,10 @@ def update(params, s):
     m = np.clip(np.array(s['albedo_multiplier_rgb']), 0.4, 2.5) ** 0.8
     p['tint'] = [float(x) for x in np.clip(np.array(p.get('tint', [1, 1, 1])) * m, 0.02, 3.0)]
     if s['status'].get('scale_ratio_log2') in ('close', 'fail') or abs(math.log2(s['scale_ratio'])) > 0.15:
-        p['tile_m'] = float(p.get('tile_m', 1.0) / s['scale_ratio'])  # pattern too coarse -> smaller tiles
+        if p.get('tile_xy'):
+            p['tile_xy'] = [float(v / s['scale_ratio']) for v in p['tile_xy']]
+        else:
+            p['tile_m'] = float(p.get('tile_m', 1.0) / s['scale_ratio'])  # pattern too coarse -> smaller tiles
     if abs(math.log2(s['detail_ratio'])) > 0.15:
         k = math.log2(1 / s['detail_ratio'])
         p['contrast'] = float(np.clip(p.get('contrast', 0.0) + 0.25 * k, -0.3, 0.45))

@@ -2,10 +2,10 @@
 usage: python3 blender_material.py params.json
 params: {"blend": ..., "objects": ["Floor"],   (or "materials": [{"objects": [...], "material": {...}}, ...]) "out": "x.png", "width": 1360, "samples": 32,
          "border": [x0, y0, x1, y1] (fractions of the frame, y down) or null, "texdir": folder for missing images,
-         "material": {"diffuse": path, "normal": path|null, "rough": path|null, "tile_m": 1.1, "rot_deg": 0,
+         "material": {"diffuse": path, "normal": path|null, "rough": path|null, "tile_m": 1.1 (or "tile_xy": [x, y]), "rot_deg": 0,
                       "tint": [r, g, b], "contrast": 0.0, "rough_mul": 1.0, "rough_value": null,
                       "normal_strength": 0.6, "uv": "box"}}
-The material is box-mapped in object space (works for walls/floors/props without UVs); tile_m is the
+The material is box-mapped in world space (tile sizes in real metres) (works for walls/floors/props without UVs); tile_m is the
 size of one texture tile in metres. Same parameters map 1:1 onto an Unreal material instance
 (tiling = 1/tile_m, tint multiply, roughness multiply, normal intensity).
 """
@@ -25,10 +25,12 @@ sc.frame_set(P.get('frame', 1))
 def apply(M, objects):
     m = bpy.data.materials.new('photomatch_' + objects[0]); m.use_nodes = True
     N = m.node_tree.nodes; L = m.node_tree.links; b = N['Principled BSDF']
-    tc = N.new('ShaderNodeTexCoord'); mp = N.new('ShaderNodeMapping')
-    s = 1.0 / M.get('tile_m', 1.0); mp.inputs['Scale'].default_value = (s, s, s)
+    # world-space position, so tile sizes are real metres whatever the object's scale
+    tc = N.new('ShaderNodeNewGeometry'); mp = N.new('ShaderNodeMapping')
+    tx, ty = M.get('tile_xy') or (M.get('tile_m', 1.0), M.get('tile_m', 1.0))   # non-square textures: metres per tile in x, y
+    mp.inputs['Scale'].default_value = (1.0 / tx, 1.0 / ty, 1.0 / tx)
     mp.inputs['Rotation'].default_value = (0, 0, math.radians(M.get('rot_deg', 0.0)))
-    L.new(tc.outputs['Object'], mp.inputs[0])
+    L.new(tc.outputs['Position'], mp.inputs[0])
     def img(path, cs):
         t = N.new('ShaderNodeTexImage'); t.image = bpy.data.images.load(path, check_existing=True)
         t.image.colorspace_settings.name = cs; t.projection = 'BOX'; t.projection_blend = 0.2
