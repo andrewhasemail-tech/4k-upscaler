@@ -147,3 +147,32 @@ What makes round 4 unlike the photo, biggest first:
 3. A lighting agent owns lights and exposure (fixes marked "lighting", key light, exposure, falloff).
 4. A checker agent (`CHECKER_AGENT.md`) re-runs the benchmark on the full render, compares by eye,
    and sends each problem back to the right agent.
+
+## Realism score (scene_real.py), the main whole-picture target
+
+Andrew's rule (21 Dec): viewers don't notice exact dimensions or a chair slightly off its spot. They notice
+objects that appear or vanish, things out of proportion, and artifacts. scene_score.py punishes every
+placement error, so the target score is now `scene_real.py`. It scores:
+- presence: photo objects missing from the render, plus `--extra` for render objects that the photo lacks
+- proportion: apparent size and width/height ratio, with a generous tolerance; position is ignored
+- look: the per-object colour/texture/gloss/shading scores from bench_scene, without the outline-overlap group
+- artifacts: edge jaggies (staircasing along hard edges) and 8-px block grid, render vs photo
+- frame: colour dE and DISTS, both taking the best match within about 2.5% of the width (DISTS per tile, 4x6)
+
+`python3 scene_real.py config.json out/scores.json [--missing a,b] [--extra 0.03] --out out/real.json`
+(run bench_scene.py first; tile DISTS takes about 30 s on CPU)
+
+Calibration (1360x765):
+| case | realism | strict scene_score |
+|---|---|---|
+| photo re-saved at JPEG 85 | 92.7 | ~92 |
+| photo shifted 20/12 px | 85.8 | |
+| photo pixelated 3x | 68.9 (jaggies 72, tile DISTS 57) | |
+| AI empty room | 38.3 | ~38 |
+| Unreal r5 | 45.2 | 44.3 |
+| Unreal r6 | 49.2 | 46.5 |
+
+Target: 80. Where r6 falls short: tile DISTS 0.20 (sub-score 30); most tiles outside the ceiling look
+different up close, which means surface realism (texture, shading, soft shadows), not position.
+Then per-object look 60 (side table 17, armchair 38, lamps and rug about 45), and colour 2.5 dE even with shift tolerance.
+Proportion is mostly fine. The desk lamp is 45% too small and the desk, floor lamp and side table about 25% small.
